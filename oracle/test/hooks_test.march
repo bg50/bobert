@@ -1,0 +1,50 @@
+mod HooksTest do
+  needs IO.Console
+  needs IO.Process
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  fn say(s : String) : Unit do Authority.ignore(println(s)) end
+
+  fn report(label : String, vs : List((String, Hooks.Verdict))) : Unit do
+    say("== " ++ label)
+    List.each(vs, fn pair -> match pair do
+      (n, v) -> say("  " ++ n ++ ": " ++ (match v do
+        Hooks.Pass(x) -> "PASS " ++ x
+        Hooks.Revise(x) -> "REVISE " ++ String.slice(x, 0, 700)
+        Hooks.Halt(x) -> "HALT " ++ x
+      end))
+    end)
+  end
+
+  fn main() needs IO.Console, IO.Process, IO.FileRead, IO.FileWrite do
+    match System.argv() do
+      Ok(Cons(_, Cons(path, _))) ->
+        match File.read(path) do
+          Ok(Ok(text)) ->
+            match Stub.parse(path, text) do
+              Err(e) -> say(e)
+              Ok(s) ->
+                Authority.ignore(Process.set_env("MARCH_LIB_PATH", s.dir))
+                Authority.ignore(File.write(s.out, Stub.placeholder(s)))
+                Authority.ignore(File.write(s.props_out, Stub.props_module(s, s.props)))
+                match Tools.check(s.props_out) do
+                  Ok(ds) -> say("== properties against the placeholder: ${List.length(Tools.errors(ds))} error(s)")
+                  Err(e) -> say("check failed: " ++ e)
+                end
+                let w = { module_path: s.out, props_path: Some(s.props_out), dir: s.dir }
+                let broken = "fn run_lengths(xs : List(Int)) : List((Int, Int)) do\n  List.filter(List.map(xs, fn x -> (x, 1)), fn p -> match p do\n    (x, _) -> x != 3\n  end)\nend"
+                Authority.ignore(File.write(s.out, Stub.assemble(s, broken)))
+                report("implementation that drops every 3", Hooks.run_after_write(w))
+                let typo = "fn run_lengths(xs : List(Int)) : List((Int, Int)) do\n  List.map(xs, fn x -> x)\nend"
+                Authority.ignore(File.write(s.out, Stub.assemble(s, typo)))
+                report("ill-typed implementation", Hooks.run_after_write(w))
+                Authority.ignore(File.write(s.out, Stub.assemble(s, "fn go(xs : List(Int), acc : List((Int, Int))) : List((Int, Int)) do\n  match (xs, acc) do\n    (Nil, _) -> List.reverse(acc)\n    (Cons(x, t), Cons((y, n), rest)) when x == y -> go(t, Cons((y, n + 1), rest))\n    (Cons(x, t), _) -> go(t, Cons((x, 1), acc))\n  end\nend\n\nfn run_lengths(xs : List(Int)) : List((Int, Int)) do\n  go(xs, [])\nend")))
+                report("correct implementation", Hooks.run_after_write(w))
+            end
+          _ -> say("cannot read " ++ path)
+        end
+      _ -> say("usage: hooks_test <stub>")
+    end
+  end
+end

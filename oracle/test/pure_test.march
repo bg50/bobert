@@ -1,0 +1,47 @@
+mod PureTest do
+  needs IO.Console
+
+  fn check(name : String, ok : Bool) : Unit do
+    Authority.ignore(println((if ok do "pass  " else "FAIL  " end) ++ name))
+  end
+
+  fn show_if_wrong(got : String, expected : String) : Unit do
+    if got != expected do Authority.ignore(println("--- got:\n" ++ got ++ "--- expected:\n" ++ expected)) else () end
+  end
+
+  fn main() needs IO.Console do
+    -- an event split across two reads, then two events in one read
+    let (r1, e1) = Sse.feed("", "data: {\"a\"")
+    let (r2, e2) = Sse.feed(r1, ":1}\n\ndata: x\r\n\r\n: keepalive\n\ndata: [DONE]\n\n")
+    check("sse: nothing until an event completes", e1 == [])
+    check("sse: events reassembled across reads, CRLF and comments handled", e2 == ["{\"a\":1}", "x", "[DONE]"] && r2 == "")
+
+    check("extract: fenced", Oracle.extract("Here:\n```march\nfn f() do 1 end\n```\nthanks") == "fn f() do 1 end")
+    check("extract: bare", Oracle.extract("\n  fn f() do 1 end \n") == "fn f() do 1 end")
+    check("extract: empty", Oracle.extract("") == "")
+
+    check("signature_line skips a doc that mentions fn", Stub.signature_line("  doc \"Hi, fn x\"\n  fn total(xs : List(Int)) : Int do") == Some((1, "total")))
+    check("module_name", Stub.module_name("examples/sum_positive.stub") == "SumPositive")
+    check("with_suffix", Stub.with_suffix("examples/sum_positive.stub", "_props.march") == "examples/sum_positive_props.march")
+
+    let bare = "doc \"Total.\"\nfn total(xs : List(Int)) : Int do\n"
+    let props = "test \"empty\" do\n  assert (total([]) == 0)\nend"
+    match (Stub.parse("ex/total.stub", bare), Stub.parse("ex/total.stub", bare ++ "\n" ++ props ++ "\n")) do
+      (Ok(s), Ok(sp)) ->
+        check("parse: no properties", not(Stub.has_props(s)) && s.dir == "ex" && s.props_out == "ex/total_props.march")
+        check("parse: properties after the signature", sp.props == props && Stub.request(sp) == "doc \"Total.\"\nfn total(xs : List(Int)) : Int do")
+
+        let reply = "fn go(xs : List(Int), acc : Int) : Int do\n  acc\nend\n\ndoc \"model's own doc\"\nfn total(xs : List(Int)) : Int do\n  go(xs, 0)\nend"
+        let expected = "mod Total do\n  cap verified\n\n  fn go(xs : List(Int), acc : Int) : Int do\n    acc\n  end\n\n  doc \"Total.\"\n  fn total(xs : List(Int)) : Int do\n    go(xs, 0)\n  end\n\nend\n"
+        let got = Stub.assemble(s, reply)
+        check("assemble: cap verified, helper first, person's doc kept, model's doc dropped", got == expected)
+        show_if_wrong(got, expected)
+
+        let pm = Stub.props_module(sp, props)
+        check("props module imports the function's module and may use Clock and Process",
+          String.starts_with(pm, "mod TotalProps do\n  needs IO.Clock\n  needs IO.Process\n  import Total\n"))
+        check("with_props appends to the stub", Stub.with_props(s, props) == "doc \"Total.\"\nfn total(xs : List(Int)) : Int do\n\n" ++ props ++ "\n")
+      _ -> check("parse", false)
+    end
+  end
+end

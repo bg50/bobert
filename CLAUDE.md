@@ -62,6 +62,7 @@ cd oracle
 MARCH_LIB_PATH=lib march test/pure_test.march
 MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
 test/view_props.sh    # properties of the diff and the highlighter
+test/e2e.sh           # the whole loop against a scripted model, ~1 min, no GPU
 ```
 
 ## March: Toolchain

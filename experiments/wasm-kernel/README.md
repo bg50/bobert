@@ -7,7 +7,9 @@ not as the start of the kernel.
 **Status: does not build.** `lib/bobert.march` cannot resolve the `Hw`
 module beside it (`unknown_qualified_name`), although `hw.march`
 typechecks on its own and a plain module in the same directory resolves.
-Not investigated further.
+A five-line entry that only calls `Hw.con_write` fails the same way, so
+the likely difference is that `Hw` consists of an `extern` block. Not
+investigated further.
 
 ## The idea
 

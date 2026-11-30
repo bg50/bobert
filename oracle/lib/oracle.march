@@ -104,10 +104,12 @@ mod Oracle do
     if not(String.contains(props, "test \"")) do
       Rejected("That contains no `test \"...\" do ... end` block.")
     else
-      match (write(s.out, Stub.placeholder(s)), write(s.props_out, Stub.props_module(s, props))) do
+      let props_text = Stub.props_module(s, props)
+      match (write(s.out, Stub.placeholder(s)), write(s.props_out, props_text)) do
         (Err(why), _) -> say_abort("cannot write ${s.out}: " ++ why)
         (_, Err(why)) -> say_abort("cannot write ${s.props_out}: " ++ why)
         _ ->
+          show_file(s.props_out, props_text)
           match set_lib_path(s.dir) do
             Err(why) -> say_abort(why)
             Ok(_) ->
@@ -161,9 +163,11 @@ mod Oracle do
   end
 
   fn judge_function(s : Stub.Stub, w : Hooks.Written, code : String) : Step do
-    match write(s.out, Stub.assemble(s, code)) do
+    let text = Stub.assemble(s, code)
+    match write(s.out, text) do
       Err(why) -> say_abort("cannot write ${s.out}: " ++ why)
       Ok(_) ->
+        show_file(s.out, text)
         let verdicts = Hooks.run_after_write(w)
         show_verdicts(verdicts)
         match List.reverse(verdicts) do
@@ -173,6 +177,28 @@ mod Oracle do
           Cons((name, Hooks.Revise(feedback)), _) -> Rejected("The `${name}` check rejected that:\n" ++ feedback)
         end
     end
+  end
+
+  -- Everything the Oracle writes is shown in full, as it is on disk.
+  fn show_file(path : String, text : String) : Unit do
+    say(bold("\n── wrote ${path} " ++ String.repeat("─", 30)))
+    let lines = String.split(String.trim_end(text), "\n")
+    let numbered = List.map(List.zip(List.range(1, List.length(lines) + 1), lines), fn pair -> do
+      let (n, l) = pair
+      dim(String.pad_left(String.from_int(n), 4, " ") ++ " │ ") ++ l
+    end)
+    say(String.join(numbered, "\n"))
+  end
+
+  -- What the model is asked, apart from the primer (whose path is shown).
+  fn show_request(messages : List(Lm.Message)) : Unit do
+    let asked = List.filter(messages, fn m -> match m.role do
+      Lm.User -> true
+      _ -> false
+    end)
+    say(bold("\n── asked the model " ++ String.repeat("─", 41)))
+    say(dim("(with ${home_file("primer.md")} as the system prompt)"))
+    List.each(asked, fn m -> say(m.content))
   end
 
   fn show_verdicts(verdicts : List((String, Hooks.Verdict))) : Unit do
@@ -201,6 +227,7 @@ mod Oracle do
       say(red("\nno accepted ${title} after ${limit} rounds"))
       None
     else
+      if round == 1 do show_request(messages) else () end
       say(dim("\n── ${title} · round ${round} " ++ String.repeat("─", 36)))
       let t0 = System.monotonic_time()
       match Lm.ask(Lm.local(), messages, fn p -> draw(p)) do
@@ -216,10 +243,10 @@ mod Oracle do
             Accepted -> Some(code)
             Halted -> None
             Rejected(feedback) ->
-              let next = List.append(messages, [
-                Lm.assistant(reply.answer),
-                Lm.user(feedback ++ "\n\nReply with the corrected code only.")
-              ])
+              let message = feedback ++ "\n\nReply with the corrected code only."
+              say(bold("\n── sent back to the model " ++ String.repeat("─", 34)))
+              say(message)
+              let next = List.append(messages, [Lm.assistant(reply.answer), Lm.user(message)])
               converse(title, next, round + 1, limit, handle)
           end
       end

@@ -88,7 +88,9 @@ MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
 - **Recursion should be tail recursion** (accumulator plus `List.reverse`);
   the checker flags non-tail calls.
 - **`fn (a, b) -> ...` is a two-argument lambda, not a tuple pattern.** To
-  take a pair: `fn pair -> match pair do (a, b) -> ... end`.
+  take a pair: `fn pair -> do let (a, b) = pair ... end`.
+- **Multi-line lambda bodies need `do ... end`:** `fn x -> do ... end`.
+  `fn x -> ... end)` without the `do` is a syntax error.
 - **Output is a capability.** `println`/`IO.write` return
   `Result((), CapError)`. As a statement line that is fine; anywhere a value
   is expected, wrap it: `Authority.ignore(println(s))`.

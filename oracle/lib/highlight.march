@@ -1,0 +1,84 @@
+-- Highlight: March syntax highlighting for the terminal, one line at a time.
+--
+-- Keywords, types and constructors, strings, numbers and comments get their
+-- own colours. Only foreground colours are set and reset (never a full
+-- reset), so a background a caller puts behind the line, such as the green
+-- of an added line in a diff, survives the highlighting.
+--
+-- It works line by line, so a triple-quoted string spanning several lines
+-- is coloured as code after its first line. Oracle output rarely has one.
+
+mod Highlight do
+  cap verified
+
+  pfn keywords() : List(String) do
+    ["mod", "do", "end", "fn", "pfn", "let", "match", "if", "else", "when",
+     "type", "ptype", "needs", "cap", "verified", "test", "doc", "import",
+     "extern", "resource", "linear", "affine", "consume", "true", "false",
+     "not", "assert", "actor", "on", "state", "init", "protocol", "with"]
+  end
+
+  pfn fg(code : String, text : String) : String do
+    "\x1b[" ++ code ++ "m" ++ text ++ "\x1b[39m"
+  end
+
+  doc "One line of March source, coloured for a terminal."
+  fn line(s : String) : String do
+    scan(s, 0, String.byte_size(s), [])
+  end
+
+  pfn scan(s : String, i : Int, n : Int, acc : List(String)) : String do
+    if i >= n do
+      String.join(List.reverse(acc), "")
+    else
+      let c = string_byte_at(s, i)
+      match do
+        -- a comment runs to the end of the line
+        c == 45 && string_byte_at(s, i + 1) == 45 ->
+          scan(s, n, n, Cons(fg("90", String.slice(s, i, n - i)), acc))
+        c == 34 ->
+          let stop = string_end(s, i + 1, n)
+          scan(s, stop, n, Cons(fg("32", String.slice(s, i, stop - i)), acc))
+        is_digit(c) ->
+          let stop = run_end(s, i, n, fn b -> is_digit(b) || b == 46 || b == 95)
+          scan(s, stop, n, Cons(fg("36", String.slice(s, i, stop - i)), acc))
+        is_ident_start(c) ->
+          let stop = run_end(s, i, n, fn b -> is_ident(b))
+          let word = String.slice(s, i, stop - i)
+          scan(s, stop, n, Cons(colour_word(word, c), acc))
+        _ -> scan(s, i + 1, n, Cons(String.slice(s, i, 1), acc))
+      end
+    end
+  end
+
+  pfn colour_word(word : String, first : Int) : String do
+    match do
+      List.any(keywords(), fn k -> k == word) -> fg("35", word)
+      first >= 65 && first <= 90 -> fg("34", word)
+      _ -> word
+    end
+  end
+
+  -- The index just past the closing quote, skipping escaped characters.
+  pfn string_end(s : String, i : Int, n : Int) : Int do
+    match do
+      i >= n -> n
+      string_byte_at(s, i) == 92 -> string_end(s, i + 2, n)
+      string_byte_at(s, i) == 34 -> i + 1
+      _ -> string_end(s, i + 1, n)
+    end
+  end
+
+  pfn run_end(s : String, i : Int, n : Int, ok : Int -> Bool) : Int do
+    if i < n && ok(string_byte_at(s, i)) do run_end(s, i + 1, n, ok) else i end
+  end
+
+  pfn is_digit(b : Int) : Bool do b >= 48 && b <= 57 end
+
+  pfn is_ident_start(b : Int) : Bool do
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+  end
+
+  pfn is_ident(b : Int) : Bool do is_ident_start(b) || is_digit(b) end
+
+end

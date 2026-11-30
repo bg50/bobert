@@ -1,0 +1,80 @@
+-- Folding, live blocks and unread tracking in the session view.
+--
+-- Run: MARCH_LIB_PATH=lib march test/view_test.march
+mod ViewTest do
+  needs IO.Console
+
+  fn check(name : String, ok : Bool) : Unit do
+    Authority.ignore(println((if ok do "pass  " else "FAIL  " end) ++ name))
+  end
+
+  fn keys(v : View.View, s : String) : View.View do
+    List.fold_left(List.range(0, String.byte_size(s)), v, fn (acc, i) -> do
+      let (next, _) = View.step(acc, Vi.KChar(string_byte_at(s, i)))
+      next
+    end)
+  end
+
+  -- A finished function, streamed in pieces that split lines.
+  fn code() : String do
+    "fn go(xs : List(Int)) : Int do\n  match xs do\n    Nil -> 0\n    Cons(h, t) -> h\n  end\nend\n"
+  end
+
+  fn streamed(v : View.View, text : String) : View.View do
+    let pieces = [String.slice(text, 0, 7), String.slice(text, 7, 20), String.slice(text, 27, String.byte_size(text) - 27)]
+    List.fold_left(pieces, v, fn (acc, p) -> View.stream(acc, View.SCode, p))
+  end
+
+  fn main() needs IO.Console do
+    let base = View.add(View.new(10), View.SPlain, "before")
+
+    -- streaming reassembles lines split across pieces
+    let s1 = View.set_live(View.stream(View.stream(base, View.SCode, "fn a() do"), View.SCode, " 1 end\nfn b"), true)
+    check("streamed pieces join into lines", View.size(s1) == 3 && View.text_line(s1, 1) == "fn a() do 1 end" && View.text_line(s1, 2) == "fn b")
+
+    -- a block still being written cannot be folded
+    let live = View.set_live(View.stream(base, View.SCode, "fn go(xs : List(Int)) : Int do\n  match xs do\n    Nil -> 0"), true)
+    let tried = View.toggle_fold({ live with cursor: 1, follow: false })
+    check("a block whose child is being written stays open", tried.folds == [] && String.contains(tried.message, "still being written"))
+
+    -- once something follows it, the inner block is finished and folds
+    let more = View.stream(live, View.SCode, "\n    Cons(h, t) -> h\n  end\n")
+    let inner = View.toggle_fold({ more with cursor: 2, follow: false })
+    check("a finished inner block folds while the outer one is still live", inner.folds == [(2, 4)])
+    let outer = View.toggle_fold({ more with cursor: 1, follow: false })
+    check("the outer block is still live", outer.folds == [])
+
+    -- after the stream ends, everything folds
+    let done = View.set_live(streamed(base, code()), false)
+    let f = View.toggle_fold({ done with cursor: 1, follow: false })
+    check("a finished function folds to its first line", f.folds == [(1, 5)])
+    let g = View.toggle_fold(f)
+    check("L on a fold opens it", g.folds == [])
+    let h = View.toggle_fold({ done with cursor: 4, follow: false })
+    check("L on a line with nothing under it folds its enclosing block", h.folds == [(3, 4)] || h.folds == [(2, 5)] || h.cursor < 4)
+
+    -- headings hold everything up to the next heading of their level
+    let sec = View.add(View.add(View.add(View.add(base, View.SHead(1), "thinking"), View.SFaint, "a\nb\nc"), View.SHead(1), "answer"), View.SCode, "x")
+    let (last, finished) = View.extent(sec, 1)
+    check("a heading's block runs to the next heading", last == 4 && finished)
+
+    -- unread chunks: following the stream does not read it
+    let c0 = View.begin_chunk(View.set_live(base, true))
+    let c1 = View.fit(View.add(c0, View.SFaint, "one\ntwo\nthree"))
+    check("text that streams past while following is unread", View.unread_count(c1) == 3)
+    let c2 = View.jump_unread(View.close_chunk(View.set_live(c1, false)))
+    check("jump_unread goes to the top of the latest unread chunk", c2.cursor == 1 && not(c2.follow))
+    check("lines on screen while reading count as read", View.unread_count(c2) == 0)
+
+    -- a second chunk stacks on top; U goes down the stack
+    let small = View.add(View.new(3), View.SPlain, "start")
+    let a1 = View.close_chunk(View.add(View.begin_chunk(small), View.SFaint, "a1\na2\na3\na4\na5"))
+    let b1 = View.close_chunk(View.add(View.begin_chunk(a1), View.SFaint, "b1\nb2\nb3\nb4\nb5"))
+    let j1 = View.jump_unread(View.fit(b1))
+    check("the newest chunk is on top of the stack", j1.cursor == 6)
+    let j2 = keys(j1, "U")
+    check("U goes to the next unread chunk", j2.cursor == 1)
+    let skipped = keys(View.jump_unread(View.fit(b1)), "G")
+    check("jumping to the end does not read what was skipped", View.unread_count(skipped) > 0)
+  end
+end

@@ -1,0 +1,612 @@
+-- View: the session as you read it. Pure, like Vi.
+--
+-- Everything the shell and the Oracle print becomes styled lines here,
+-- including text still arriving from the model; `Ui` draws them. The view
+-- adds three things to a scrollback:
+--
+-- Folding. `L` folds the block under the cursor: the line and every line
+-- after it that is indented deeper (section headings, such as a round or
+-- "thinking", hold everything up to the next heading of their level). If
+-- the line has nothing under it, its enclosing block is folded. A block can
+-- be folded only once it is finished: while the line being written is the
+-- block or one of its children, `L` says so and leaves it open. `L` on a
+-- fold opens it.
+--
+-- Reading. Each stretch the model writes is a chunk, and chunks stack, the
+-- latest on top. Lines are read once they have been on screen while you
+-- were moving through the view yourself, in order: text that streams past
+-- while the view follows it, or that you jump over, stays unread and is
+-- marked in the margin. When the machine finishes, `jump_unread` puts you
+-- at the top of the latest unread chunk; `U` goes to the next one.
+--
+-- Keys: j k (counts), Ctrl-D Ctrl-U, gg G, L, U, /text n N, yy yip p,
+-- Enter (take the block to the prompt), i q Esc (back to the prompt),
+-- Ctrl-C (cancel what the model is writing).
+
+mod View do
+
+  type Style =
+      SPlain | SFaint | SCode | SFence | SHead(Int)
+    | SGood | SWarn | SBad
+    | SSame(Int) | SAdded(Int) | SRemoved
+  derive Eq for Style
+
+  type Line = { style : Style, text : String }
+
+  -- A stretch the model wrote. `stop` is -1 while it is still being
+  -- written; `read_to` is the last line of it read so far.
+  type Chunk = { start : Int, stop : Int, read_to : Int }
+
+  type View = {
+    lines : Array.PVec(Line),
+    open : Bool,
+    live : Bool,
+    folds : List((Int, Int)),
+    chunks : List(Chunk),
+    cursor : Int,
+    top : Int,
+    follow : Bool,
+    height : Int,
+    count : Int,
+    g_pending : Bool,
+    y_pending : String,
+    searching : Bool,
+    query : String,
+    reg : String,
+    message : String
+  }
+
+  type Outcome = VBrowse | VToPrompt | VTake(String) | VCancel
+  derive Eq for Outcome
+
+  fn new(height : Int) : View do
+    {
+      lines: Array.empty(), open: false, live: false, folds: [], chunks: [],
+      cursor: 0, top: 0, follow: true, height: height, count: 0,
+      g_pending: false, y_pending: "", searching: false, query: "", reg: "",
+      message: ""
+    }
+  end
+
+  fn size(v : View) : Int do Array.length(v.lines) end
+
+  fn line(v : View, i : Int) : Line do at(v.lines, i) end
+
+  fn text_line(v : View, i : Int) : String do text_at(v.lines, i) end
+
+  -- ── Writing into the view ────────────────────────────────────────────
+
+  doc "Add complete lines of text in one style."
+  fn add(v : View, style : Style, text : String) : View do
+    let settled = settle(v)
+    let added = List.fold_left(String.split(text, "\n"), settled, fn (acc, t) -> push(acc, style, t))
+    { added with open: false }
+  end
+
+  doc """
+  Add text as it streams: it continues the line being written if that line
+  has the same style, and every newline starts a new one.
+  """
+  fn stream(v : View, style : Style, chunk : String) : View do
+    match String.split(chunk, "\n") do
+      Nil -> v
+      Cons(first, rest) ->
+        let n = size(v)
+        let last = at(v.lines, n - 1)
+        let continued = if v.open && last.style == style do
+          { v with lines: set_at(v.lines, n - 1, { last with text: last.text ++ first }) }
+        else
+          push(settle(v), style, first)
+        end
+        let added = List.fold_left(rest, continued, fn (acc, t) -> push(acc, style, t))
+        { added with open: true }
+    end
+  end
+
+  doc "Whether the model is writing into the view right now."
+  fn set_live(v : View, live : Bool) : View do
+    if live do { v with live: true } else { (settle(v)) with live: false } end
+  end
+
+  -- A line left open and empty (after a trailing newline) is dropped when
+  -- something else follows it.
+  pfn settle(v : View) : View do
+    let n = Array.length(v.lines)
+    if v.open && n > 0 && text_at(v.lines, n - 1) == "" do
+      { v with lines: drop_last(v.lines), open: false }
+    else
+      { v with open: false }
+    end
+  end
+
+  pfn push(v : View, style : Style, text : String) : View do
+    { v with lines: Array.push(v.lines, { style: style, text: text }) }
+  end
+
+  -- ── Chunks and reading ───────────────────────────────────────────────
+
+  doc "Start a new chunk: what follows is the model's next piece of writing."
+  fn begin_chunk(v : View) : View do
+    let closed = close_chunk(v)
+    let n = size(closed)
+    { closed with chunks: Cons({ start: n, stop: -1, read_to: n - 1 }, closed.chunks) }
+  end
+
+  doc "End the chunk being written."
+  fn close_chunk(v : View) : View do
+    let settled = settle(v)
+    let last = size(settled) - 1
+    let chunks = match settled.chunks do
+      Cons(c, rest) when c.stop == -1 ->
+        if last < c.start do rest else Cons({ c with stop: last }, rest) end
+      cs -> cs
+    end
+    { settled with chunks: chunks }
+  end
+
+  pfn chunk_stop(v : View, c : Chunk) : Int do
+    if c.stop == -1 do size(v) - 1 else c.stop end
+  end
+
+  doc "Lines the model wrote that have not been read."
+  fn unread_count(v : View) : Int do
+    List.fold_left(v.chunks, 0, fn (acc, c) -> do
+      let left = chunk_stop(v, c) - c.read_to
+      if left > 0 do acc + left else acc end
+    end)
+  end
+
+  pfn is_unread(v : View, i : Int) : Bool do
+    List.any(v.chunks, fn c -> i > c.read_to && i >= c.start && i <= chunk_stop(v, c))
+  end
+
+  doc """
+  Stop following and go to the first unread line of the latest chunk with
+  anything unread in it: what the machine just wrote.
+  """
+  fn jump_unread(v : View) : View do
+    match List.filter(v.chunks, fn c -> c.read_to < chunk_stop(v, c)) do
+      Nil -> { v with message: "nothing unread" }
+      Cons(c, _) -> go_to_unread(v, c)
+    end
+  end
+
+  -- `U`: the next unread chunk down the stack from the one at the cursor.
+  pfn next_unread(v : View) : View do
+    let unread = List.filter(v.chunks, fn c -> c.read_to < chunk_stop(v, c))
+    match List.filter(unread, fn c -> c.start < chunk_start_at(v, v.cursor)) do
+      Cons(c, _) -> go_to_unread(v, c)
+      Nil ->
+        match unread do
+          Cons(c, _) -> go_to_unread(v, c)
+          Nil -> { v with message: "nothing unread" }
+        end
+    end
+  end
+
+  pfn chunk_start_at(v : View, i : Int) : Int do
+    match List.filter(v.chunks, fn c -> i >= c.start && i <= chunk_stop(v, c)) do
+      Cons(c, _) -> c.start
+      Nil -> size(v)
+    end
+  end
+
+  pfn go_to_unread(v : View, c : Chunk) : View do
+    let first = vis_start(v, c.read_to + 1)
+    let left = unread_count(v)
+    fit({ v with cursor: first, top: first, follow: false, message: "${left} unread lines · U for the next unread · L folds" })
+  end
+
+  -- Lines on screen count as read when the screen starts at or before the
+  -- first unread line of their chunk, so reading has to be in order.
+  pfn mark_read(v : View) : View do
+    let bottom = walk(v, v.top, v.height - 1)
+    let chunks = List.map(v.chunks, fn c -> do
+      let stop = chunk_stop(v, c)
+      if v.top <= c.read_to + 1 && bottom > c.read_to && bottom >= c.start do
+        { c with read_to: if bottom < stop do bottom else stop end }
+      else
+        c
+      end
+    end)
+    { v with chunks: chunks }
+  end
+
+  -- ── Folding ──────────────────────────────────────────────────────────
+
+  pfn level(l : Line) : Int do
+    match l.style do
+      SHead(d) -> d - 100
+      _ -> leading(l.text, 0)
+    end
+  end
+
+  pfn blank(l : Line) : Bool do
+    match l.style do
+      SHead(_) -> false
+      _ -> String.trim(l.text) == ""
+    end
+  end
+
+  doc """
+  The block headed by line `i`: the index of its last child (`i` itself if
+  it has none), and whether the block is finished, that is, a line outside
+  it has been written after it.
+  """
+  fn extent(v : View, i : Int) : (Int, Bool) do
+    let n = size(v)
+    let stop = scan_children(v.lines, n, level(at(v.lines, i)), i + 1)
+    (trim_back(v.lines, stop - 1, i), stop < n)
+  end
+
+  pfn scan_children(arr : Array.PVec(Line), n : Int, lvl : Int, j : Int) : Int do
+    if j >= n do
+      n
+    else
+      let l = at(arr, j)
+      if blank(l) || level(l) > lvl do scan_children(arr, n, lvl, j + 1) else j end
+    end
+  end
+
+  pfn trim_back(arr : Array.PVec(Line), j : Int, floor : Int) : Int do
+    if j > floor && blank(at(arr, j)) do trim_back(arr, j - 1, floor) else j end
+  end
+
+  -- The nearest line above `i` that is less indented: its block holds `i`.
+  pfn parent(v : View, i : Int) : Option(Int) do
+    parent_go(v.lines, level(at(v.lines, i)), i - 1)
+  end
+
+  pfn parent_go(arr : Array.PVec(Line), lvl : Int, j : Int) : Option(Int) do
+    if j < 0 do
+      None
+    else
+      let l = at(arr, j)
+      if not(blank(l)) && level(l) < lvl do Some(j) else parent_go(arr, lvl, j - 1) end
+    end
+  end
+
+  doc "`L`: fold the block at the cursor, or open the fold there."
+  fn toggle_fold(v : View) : View do
+    let c = v.cursor
+    match fold_at(v, c) do
+      Some(_) -> { v with folds: List.filter(v.folds, fn f -> fold_start(f) != c), message: "" }
+      None ->
+        let (last, finished) = extent(v, c)
+        if last > c do
+          fold_block(v, c, last, finished)
+        else
+          match parent(v, c) do
+            Some(p) ->
+              let (plast, pfinished) = extent(v, p)
+              fold_block(v, p, plast, pfinished)
+            None -> { v with message: "nothing to fold here" }
+          end
+        end
+    end
+  end
+
+  pfn fold_block(v : View, s : Int, e : Int, finished : Bool) : View do
+    if v.live && not(finished) do
+      { v with message: "still being written: it can be folded once it is finished" }
+    else
+      let inner = List.filter(v.folds, fn f -> fold_start(f) < s || fold_start(f) > e)
+      { v with folds: Cons((s, e), inner), cursor: s, message: "folded ${e - s} lines (L opens)" }
+    end
+  end
+
+  pfn fold_start(f : (Int, Int)) : Int do
+    let (s, _) = f
+    s
+  end
+
+  -- ── Visible lines ────────────────────────────────────────────────────
+
+  pfn fold_at(v : View, i : Int) : Option((Int, Int)) do
+    match List.filter(v.folds, fn f -> fold_start(f) == i) do
+      Cons(f, _) -> Some(f)
+      Nil -> None
+    end
+  end
+
+  pfn inside(v : View, i : Int) : Option(Int) do
+    match List.filter(v.folds, fn f -> do
+      let (s, e) = f
+      i > s && i <= e
+    end) do
+      Cons((s, _), _) -> Some(s)
+      Nil -> None
+    end
+  end
+
+  -- The visible line that shows `i`: `i`, or the fold hiding it.
+  pfn vis_start(v : View, i : Int) : Int do
+    match inside(v, i) do
+      Some(s) -> s
+      None -> i
+    end
+  end
+
+  pfn next_vis(v : View, i : Int) : Int do
+    match fold_at(v, i) do
+      Some((_, e)) -> e + 1
+      None -> i + 1
+    end
+  end
+
+  pfn prev_vis(v : View, i : Int) : Int do
+    if i <= 0 do 0 else vis_start(v, i - 1) end
+  end
+
+  pfn last_vis(v : View) : Int do
+    let n = size(v)
+    if n == 0 do 0 else vis_start(v, n - 1) end
+  end
+
+  -- `k` visible lines on from `i`, stopping at the last line.
+  pfn walk(v : View, i : Int, k : Int) : Int do
+    let next = next_vis(v, i)
+    if k <= 0 || next >= size(v) do i else walk(v, next, k - 1) end
+  end
+
+  pfn walk_back(v : View, i : Int, k : Int) : Int do
+    if k <= 0 || i <= 0 do i else walk_back(v, prev_vis(v, i), k - 1) end
+  end
+
+  -- Visible lines from `a` up to `b`, counting at most `limit`.
+  pfn distance(v : View, a : Int, b : Int, limit : Int) : Int do
+    distance_go(v, a, b, limit, 0)
+  end
+
+  pfn distance_go(v : View, a : Int, b : Int, limit : Int, acc : Int) : Int do
+    if a >= b || limit <= 0 do acc else distance_go(v, next_vis(v, a), b, limit - 1, acc + 1) end
+  end
+
+  doc """
+  Settle the cursor and the top line after anything changed: follow the
+  end when following, keep the cursor on screen, and count what is on
+  screen as read when you are reading rather than following.
+  """
+  fn fit(v : View) : View do
+    let n = size(v)
+    if n == 0 do
+      { v with cursor: 0, top: 0 }
+    else
+      let c = if v.follow do last_vis(v) else vis_start(v, clamp(v.cursor, 0, n - 1)) end
+      let t0 = if v.top > c do c else vis_start(v, clamp(v.top, 0, c)) end
+      let t = if distance(v, t0, c, v.height) >= v.height do walk_back(v, c, v.height - 1) else t0 end
+      let placed = { v with cursor: c, top: t }
+      if v.follow do placed else mark_read(placed) end
+    end
+  end
+
+  pfn moved(v : View, to : Int) : View do
+    let c = vis_start(v, clamp(to, 0, size(v) - 1))
+    fit({ v with cursor: c, follow: c >= last_vis(v) && v.live })
+  end
+
+  pfn down(v : View, k : Int) : View do
+    moved(v, walk(v, v.cursor, k))
+  end
+
+  pfn up(v : View, k : Int) : View do
+    moved(v, walk_back(v, v.cursor, k))
+  end
+
+  -- ── Keys ─────────────────────────────────────────────────────────────
+
+  doc "Apply one key."
+  fn step(v : View, key : Vi.Key) : (View, Outcome) do
+    if v.searching do
+      search_key(v, key)
+    else
+      browse_key(v, key)
+    end
+  end
+
+  pfn browse_key(v : View, key : Vi.Key) : (View, Outcome) do
+    let n = if v.count > 0 do v.count else 1 end
+    let fresh = { v with count: 0, message: "" }
+    let half = if v.height / 2 < 1 do 1 else v.height / 2 end
+    match key do
+      Vi.KCtrlC -> (fresh, VCancel)
+      Vi.KEsc -> ({ fresh with g_pending: false, y_pending: "" }, VToPrompt)
+      Vi.KEnter -> (fresh, VTake(block_text(v, v.cursor)))
+      Vi.KDown -> (down(fresh, n), VBrowse)
+      Vi.KUp -> (up(fresh, n), VBrowse)
+      Vi.KCtrlD -> (down(fresh, half), VBrowse)
+      Vi.KCtrlU -> (up(fresh, half), VBrowse)
+      Vi.KChar(b) -> char_key(v, fresh, b, n)
+      _ -> (fresh, VBrowse)
+    end
+  end
+
+  pfn char_key(v : View, fresh : View, b : Int, n : Int) : (View, Outcome) do
+    match do
+      v.y_pending == "y" && b == 121 -> yank(fresh, text_at(v.lines, v.cursor), "yanked a line")
+      v.y_pending == "y" && b == 105 -> ({ fresh with y_pending: "yi" }, VBrowse)
+      v.y_pending == "yi" && b == 112 -> yank(fresh, paragraph(v, v.cursor), "yanked a block")
+      v.y_pending != "" -> ({ fresh with y_pending: "" }, VBrowse)
+      v.g_pending ->
+        if b == 103 do (moved({ fresh with g_pending: false }, if v.count > 0 do v.count - 1 else 0 end), VBrowse) else ({ fresh with g_pending: false }, VBrowse) end
+      b >= 49 && b <= 57 -> ({ v with count: v.count * 10 + (b - 48) }, VBrowse)
+      b == 48 && v.count > 0 -> ({ v with count: v.count * 10 }, VBrowse)
+      b == 106 -> (down(fresh, n), VBrowse)
+      b == 107 -> (up(fresh, n), VBrowse)
+      b == 71 ->
+        if v.count > 0 do (moved(fresh, v.count - 1), VBrowse) else (fit({ fresh with follow: true }), VBrowse) end
+      b == 103 -> ({ fresh with g_pending: true }, VBrowse)
+      b == 76 -> (fit(toggle_fold(fresh)), VBrowse)
+      b == 85 -> (next_unread(fresh), VBrowse)
+      b == 121 -> ({ fresh with y_pending: "y" }, VBrowse)
+      b == 47 -> ({ fresh with searching: true, query: "" }, VBrowse)
+      b == 110 -> (find(fresh, v.query, 1), VBrowse)
+      b == 78 -> (find(fresh, v.query, -1), VBrowse)
+      b == 112 -> if v.reg == "" do ({ fresh with message: "nothing yanked" }, VBrowse) else (fresh, VTake(v.reg)) end
+      b == 113 || b == 105 -> (fresh, VToPrompt)
+      _ -> (fresh, VBrowse)
+    end
+  end
+
+  pfn search_key(v : View, key : Vi.Key) : (View, Outcome) do
+    match key do
+      Vi.KEsc -> ({ v with searching: false }, VBrowse)
+      Vi.KEnter -> (find({ v with searching: false }, v.query, 1), VBrowse)
+      Vi.KBackspace -> ({ v with query: String.slice(v.query, 0, String.byte_size(v.query) - 1) }, VBrowse)
+      Vi.KChar(b) -> ({ v with query: v.query ++ byte_str(b) }, VBrowse)
+      _ -> (v, VBrowse)
+    end
+  end
+
+  pfn yank(v : View, text : String, note : String) : (View, Outcome) do
+    ({ v with reg: text, y_pending: "", message: note ++ " (p takes it to the prompt)" }, VBrowse)
+  end
+
+  pfn find(v : View, q : String, dir : Int) : View do
+    let n = size(v)
+    if q == "" || n == 0 do
+      v
+    else
+      match scan(v, q, dir, 1, n) do
+        Some(i) -> { (moved({ v with folds: List.filter(v.folds, fn f -> do
+          let (s, e) = f
+          i <= s || i > e
+        end) }, i)) with message: "/" ++ q }
+        None -> { v with message: "not found: " ++ q }
+      end
+    end
+  end
+
+  pfn scan(v : View, q : String, dir : Int, k : Int, n : Int) : Option(Int) do
+    if k > n do
+      None
+    else
+      let i = ((v.cursor + dir * k) % n + n) % n
+      if String.contains(text_at(v.lines, i), q) do Some(i) else scan(v, q, dir, k + 1, n) end
+    end
+  end
+
+  -- ── What gets taken to the prompt ────────────────────────────────────
+
+  doc "The block at line `i` as text: the line and everything under it, minus lines a diff removed."
+  fn block_text(v : View, i : Int) : String do
+    let (last, _) = extent(v, i)
+    joined(v, i, last)
+  end
+
+  pfn paragraph(v : View, i : Int) : String do
+    joined(v, para_edge(v, i, -1), para_edge(v, i, 1))
+  end
+
+  pfn para_edge(v : View, i : Int, dir : Int) : Int do
+    let next = i + dir
+    if next < 0 || next >= size(v) || blank(at(v.lines, next)) do i else para_edge(v, next, dir) end
+  end
+
+  pfn joined(v : View, a : Int, b : Int) : String do
+    let kept = List.filter(List.range(a, b + 1), fn j -> style_at(v.lines, j) != SRemoved)
+    String.join(List.map(kept, fn j -> text_at(v.lines, j)), "\n")
+  end
+
+  -- ── Drawing ──────────────────────────────────────────────────────────
+
+  doc """
+  The screen's worth of lines from the top, exactly `height` of them, each
+  with a one-column margin: the cursor (when the view has focus), a yellow
+  bar for unread lines, or a space.
+  """
+  fn render(v : View, focused : Bool) : List(String) do
+    let shown = render_go(v, v.top, v.height, focused, [])
+    List.append(shown, List.map(List.range(0, v.height - List.length(shown)), fn _ -> ""))
+  end
+
+  pfn render_go(v : View, i : Int, left : Int, focused : Bool, acc : List(String)) : List(String) do
+    if left <= 0 || i >= size(v) do
+      List.reverse(acc)
+    else
+      let margin = match do
+        focused && i == v.cursor -> "\x1b[7m \x1b[27m"
+        is_unread(v, i) -> "\x1b[33m▎\x1b[39m"
+        _ -> " "
+      end
+      let body = render_line(at(v.lines, i))
+      let folded = match fold_at(v, i) do
+        Some((s, e)) -> "\x1b[2m  ⋯ ${e - s} lines folded\x1b[22m"
+        None -> ""
+      end
+      render_go(v, next_vis(v, i), left - 1, focused, Cons(margin ++ body ++ folded, acc))
+    end
+  end
+
+  doc "One line, coloured: code and diffs are syntax-highlighted."
+  fn render_line(l : Line) : String do
+    match l.style do
+      SPlain -> l.text
+      SFaint -> "\x1b[2m" ++ l.text ++ "\x1b[22m"
+      SCode -> Highlight.line(l.text)
+      SFence -> "\x1b[2m" ++ l.text ++ "\x1b[22m"
+      SHead(_) -> "\x1b[1m" ++ l.text ++ "\x1b[22m"
+      SGood -> "\x1b[32m" ++ l.text ++ "\x1b[39m"
+      SWarn -> "\x1b[33m" ++ l.text ++ "\x1b[39m"
+      SBad -> "\x1b[31m" ++ l.text ++ "\x1b[39m"
+      SSame(n) -> "\x1b[2m" ++ gutter(n) ++ "   │ \x1b[22m" ++ Highlight.line(l.text)
+      SAdded(n) -> "\x1b[48;5;22m" ++ gutter(n) ++ " \x1b[32m+\x1b[39m │ " ++ Highlight.line(l.text) ++ "\x1b[K\x1b[0m"
+      SRemoved -> "\x1b[48;5;52m     \x1b[31m-\x1b[39m │ " ++ Highlight.line(l.text) ++ "\x1b[K\x1b[0m"
+    end
+  end
+
+  pfn gutter(n : Int) : String do
+    String.pad_left(String.from_int(n), 4, " ")
+  end
+
+  -- ── Helpers ──────────────────────────────────────────────────────────
+
+  -- Guarded reads and writes, so the bounds are proved where they happen.
+  pfn at(arr : Array.PVec(Line), i : Int) : Line do
+    if i >= 0 && i < Array.length(arr) do Array.get(arr, i) else { style: SPlain, text: "" } end
+  end
+
+  pfn text_at(arr : Array.PVec(Line), i : Int) : String do
+    let l = at(arr, i)
+    l.text
+  end
+
+  pfn style_at(arr : Array.PVec(Line), i : Int) : Style do
+    let l = at(arr, i)
+    l.style
+  end
+
+  pfn set_at(arr : Array.PVec(Line), i : Int, l : Line) : Array.PVec(Line) do
+    if i >= 0 && i < Array.length(arr) do Array.set(arr, i, l) else arr end
+  end
+
+  pfn drop_last(arr : Array.PVec(Line)) : Array.PVec(Line) do
+    if Array.length(arr) > 0 do
+      let (rest, _) = Array.pop(arr)
+      rest
+    else
+      arr
+    end
+  end
+
+  pfn leading(s : String, i : Int) : Int do
+    if string_byte_at(s, i) == 32 do leading(s, i + 1) else i end
+  end
+
+  pfn clamp(x : Int, lo : Int, hi : Int) : Int do
+    match do
+      hi < lo -> lo
+      x < lo -> lo
+      x > hi -> hi
+      _ -> x
+    end
+  end
+
+  pfn byte_str(b : Int) : String do
+    match String.from_codepoint(b) do
+      Some(s) -> s
+      None -> ""
+    end
+  end
+
+end

@@ -27,6 +27,17 @@ mod Tools do
     fix : String
   }
 
+  doc """
+  Run a program with its stderr merged into its stdout, both captured.
+  `Process.run` documents that it captures stderr, but in March 0.8.0 the
+  child's stderr goes straight to the terminal, where compiler output
+  would land unlabelled among the Oracle's. Going through `sh` keeps
+  everything a child says in the result, where the Oracle reports it.
+  """
+  fn run_merged(command : String, args : List(String)) : Result(Result(Process.ProcessResult, String), CapError) do
+    Process.run("sh", Cons("-c", Cons("exec \"$0\" \"$@\" 2>&1", Cons(command, args))))
+  end
+
   doc "Where the March compiler lives: $MARCH, else the standard install under $HOME."
   fn march_path() : String do
     match Process.env("MARCH") do
@@ -45,7 +56,7 @@ mod Tools do
   description of why the compiler could not be run.
   """
   fn check(path : String) : Result(List(Diagnostic), String) do
-    match Process.run(march_path(), ["--check-json", path]) do
+    match run_merged(march_path(), ["--check-json", path]) do
       Err(refused) -> Err("not permitted to run the compiler: " ++ Authority.describe(refused))
       Ok(Err(msg)) -> Err("could not run the compiler: " ++ msg)
       Ok(Ok(result)) ->
@@ -57,7 +68,7 @@ mod Tools do
         let diags = List.filter_map(lines, fn l -> decode(l, source))
         -- A crash or a refusal before checking leaves no JSON, only stderr.
         match (diags, Process.exit_code(result)) do
-          (Nil, code) when code != 0 -> Err("the compiler exited with ${code}: " ++ String.trim(Process.stderr(result)))
+          (Nil, code) when code != 0 -> Err("the compiler exited with ${code}: " ++ String.trim(Process.stdout(result)))
           _ -> Ok(diags)
         end
     end
@@ -87,18 +98,18 @@ mod Tools do
           Cons(_, _) -> Ok(Unbuildable(errors(diags)))
           Nil ->
             let bin = String.slice(props_path, 0, String.byte_size(props_path) - 6) ++ ".bin"
-            match Process.run(march_path(), ["--test", "--compile", "-o", bin, props_path]) do
+            match run_merged(march_path(), ["--test", "--compile", "-o", bin, props_path]) do
               Err(refused) -> Err("not permitted to run the compiler: " ++ Authority.describe(refused))
               Ok(Err(msg)) -> Err("could not run the compiler: " ++ msg)
               Ok(Ok(built)) ->
                 if Process.exit_code(built) != 0 do
-                  Err("building the properties failed: " ++ String.trim(Process.stdout(built) ++ Process.stderr(built)))
+                  Err("building the properties failed: " ++ String.trim(Process.stdout(built)))
                 else
-                  match Process.run(bin, []) do
+                  match run_merged(bin, []) do
                     Err(refused) -> Err("not permitted to run the properties: " ++ Authority.describe(refused))
                     Ok(Err(msg)) -> Err("could not run the properties: " ++ msg)
                     Ok(Ok(ran)) ->
-                      let report = String.trim(Process.stdout(ran) ++ "\n" ++ Process.stderr(ran))
+                      let report = String.trim(Process.stdout(ran))
                       if Process.exit_code(ran) == 0 do Ok(Held(last_line(report))) else Ok(Refuted(report)) end
                   end
                 end

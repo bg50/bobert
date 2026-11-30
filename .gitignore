@@ -1,0 +1,15 @@
+# Deciduous: local database stays private, the shared graph is tracked
+.deciduous/*
+!.deciduous/config.toml
+!.deciduous/graph.json
+
+# March compiler caches and build output
+.march/
+march-phases/
+build/
+*.ll
+*.bin
+
+# Oracle working files: the modules it writes from a stub are regenerated
+# on every run (commit an example's output deliberately, with git add -f)
+oracle/examples/*.march

@@ -1,0 +1,48 @@
+doc "Collapse each run of equal numbers into (number, how many times in a row), keeping order."
+fn run_lengths(xs : List(Int)) : List((Int, Int)) do
+
+fn add_n(v : Int, n : Int, acc : List(Int)) : List(Int) do
+  if n <= 0 do acc else add_n(v, n - 1, Cons(v, acc)) end
+end
+
+fn expand_runs_aux(pairs : List((Int, Int)), acc : List(Int)) : List(Int) do
+  match pairs do
+    Nil -> List.reverse(acc)
+    Cons((v, n), t) -> expand_runs_aux(t, add_n(v, n, acc))
+  end
+end
+
+fn expand_runs(xs : List((Int, Int))) : List(Int) do
+  expand_runs_aux(xs, [])
+end
+
+fn check_distinct(xs : List((Int, Int))) : Bool do
+  match xs do
+    Nil -> true
+    Cons((v1, _), next) -> 
+      match next do
+        Nil -> true
+        Cons((v2, _), _) -> 
+          if v1 == v2 do false else check_distinct(next) end
+      end
+  end
+end
+
+test "the expanded runs result matches the input" do
+  Check.all(Gen.list(Gen.int(-10, 10)), fn xs -> expand_runs(run_lengths(xs)) == xs)
+end
+
+test "the sum of counts equals the length of the input list" do
+  Check.all(Gen.list(Gen.int(-10, 10)), fn xs -> do
+    let pairs = run_lengths(xs)
+    let total_count = List.fold_left(pairs, 0, fn (acc, p) -> do
+      let (_, count) = p
+      acc + count
+    end)
+    total_count == List.length(xs)
+  end)
+end
+
+test "consecutive elements in the runs are not equal" do
+  Check.all(Gen.list(Gen.int(-10, 10)), fn xs -> check_distinct(run_lengths(xs)))
+end

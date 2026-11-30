@@ -1,0 +1,585 @@
+-- Vi: a vim-style editor for the prompt, as a pure state machine.
+--
+-- `step(ed, key)` is the whole editor: it takes the current state and one
+-- key and returns the next state and what, if anything, the prompt should
+-- do. Nothing here touches the terminal, so every behaviour can be tested
+-- on plain values.
+--
+-- An entry can span several lines, since a stub is a doc line and a
+-- signature. In insert mode Enter starts a new line; in normal mode Enter
+-- submits the entry. `:` opens a command line, as in vim.
+--
+-- Supported, in normal mode (with a count where vim takes one):
+--   motions    h l j k  w b e  0 ^ $  gg G
+--   insert     i a I A o O
+--   edit       x X  dd D  cc C  dw de db d$ d0  cw ce cb c$  yy yw y$  p P
+--              r<char>  J  u (undo)
+-- Columns count bytes, so the editor assumes ASCII input for now.
+
+mod Vi do
+
+  type Mode = InsertMode | NormalMode | CommandMode
+  derive Eq for Mode
+
+  -- An operator waiting for its motion: the `d` of `dw`.
+  type Op = OpNone | OpDelete | OpChange | OpYank
+  derive Eq for Op
+
+  type Key =
+      KChar(Int)
+    | KEsc | KEnter | KBackspace | KTab
+    | KUp | KDown | KLeft | KRight
+    | KCtrlC | KCtrlD
+    | KNone
+  derive Eq for Key
+
+  -- What the prompt should do after a key.
+  type Outcome = Editing | Submitted(String) | ExCommand(String) | QuitRequested | LeaveUp
+  derive Eq for Outcome
+
+  type Snapshot = { lines : List(String), row : Int, col : Int }
+
+  type Ed = {
+    lines : List(String),
+    row : Int,
+    col : Int,
+    mode : Mode,
+    pending : Op,
+    count : Int,
+    g_pending : Bool,
+    r_pending : Bool,
+    reg : String,
+    linewise : Bool,
+    undo : List(Snapshot),
+    cmdline : String,
+    history : List(String),
+    hist_pos : Int,
+    draft : List(String)
+  }
+
+  doc "An empty editor in insert mode, remembering `history` (most recent first)."
+  fn new(history : List(String)) : Ed do
+    {
+      lines: [""], row: 0, col: 0, mode: InsertMode, pending: OpNone, count: 0,
+      g_pending: false, r_pending: false, reg: "", linewise: false, undo: [],
+      cmdline: "", history: history, hist_pos: -1, draft: [""]
+    }
+  end
+
+  doc "The entry being edited, lines joined with newlines."
+  fn text(ed : Ed) : String do
+    String.join(ed.lines, "\n")
+  end
+
+  doc "The line the cursor is on."
+  fn current(ed : Ed) : String do
+    line_at(ed.lines, ed.row)
+  end
+
+  -- ── Decoding keys ────────────────────────────────────────────────────
+
+  doc """
+  Turn bytes read from a raw terminal into keys. An escape byte followed by
+  `[` and a letter is an arrow key; any other escape is the Esc key. Returns
+  the keys and any bytes of an unfinished sequence to keep for next time.
+  """
+  fn decode(bytes : List(Int)) : (List(Key), List(Int)) do
+    decode_go(bytes, [])
+  end
+
+  pfn decode_go(bytes : List(Int), acc : List(Key)) : (List(Key), List(Int)) do
+    match bytes do
+      Nil -> (List.reverse(acc), [])
+      Cons(27, Cons(91, Cons(c, rest))) ->
+        let k = match do
+          c == 65 -> KUp
+          c == 66 -> KDown
+          c == 67 -> KRight
+          c == 68 -> KLeft
+          _ -> KNone
+        end
+        decode_go(rest, Cons(k, acc))
+      Cons(27, Cons(91, Nil)) -> (List.reverse(acc), [27, 91])
+      Cons(27, rest) -> decode_go(rest, Cons(KEsc, acc))
+      Cons(b, rest) -> decode_go(rest, Cons(key_of_byte(b), acc))
+    end
+  end
+
+  pfn key_of_byte(b : Int) : Key do
+    match do
+      b == 13 || b == 10 -> KEnter
+      b == 127 || b == 8 -> KBackspace
+      b == 9 -> KTab
+      b == 3 -> KCtrlC
+      b == 4 -> KCtrlD
+      b < 32 -> KNone
+      _ -> KChar(b)
+    end
+  end
+
+  -- ── The editor ───────────────────────────────────────────────────────
+
+  doc "Apply one key."
+  fn step(ed : Ed, key : Key) : (Ed, Outcome) do
+    match key do
+      KCtrlC -> (new(ed.history), Editing)
+      KCtrlD -> if text(ed) == "" do (ed, QuitRequested) else (ed, Editing) end
+      _ ->
+        match ed.mode do
+          InsertMode -> insert_key(ed, key)
+          NormalMode -> normal_key(ed, key)
+          CommandMode -> command_key(ed, key)
+        end
+    end
+  end
+
+  doc "Apply keys in order, returning the final state and the outcome of the last key."
+  fn feed(ed : Ed, keys : List(Key)) : (Ed, Outcome) do
+    List.fold_left(keys, (ed, Editing), fn (acc, k) -> do
+      let (e, _) = acc
+      step(e, k)
+    end)
+  end
+
+  -- ── Insert mode ──────────────────────────────────────────────────────
+
+  pfn insert_key(ed : Ed, key : Key) : (Ed, Outcome) do
+    match key do
+      KEsc -> ({ ed with mode: NormalMode, col: clamp(ed.col - 1, 0, max_normal_col(current(ed))) }, Editing)
+      KChar(b) -> (insert_text(ed, chr(b)), Editing)
+      KTab -> (insert_text(ed, "  "), Editing)
+      KEnter ->
+        let line = current(ed)
+        let before = String.slice(line, 0, ed.col)
+        let after = String.slice(line, ed.col, String.byte_size(line) - ed.col)
+        let lines = replace_lines(ed.lines, ed.row, 1, [before, after])
+        ({ ed with lines: lines, row: ed.row + 1, col: 0 }, Editing)
+      KBackspace ->
+        match do
+          ed.col > 0 ->
+            let line = current(ed)
+            let edited = String.slice(line, 0, ed.col - 1) ++ String.slice(line, ed.col, String.byte_size(line) - ed.col)
+            ({ ed with lines: set_line(ed.lines, ed.row, edited), col: ed.col - 1 }, Editing)
+          ed.row > 0 ->
+            let above = line_at(ed.lines, ed.row - 1)
+            let joined = above ++ current(ed)
+            ({ ed with lines: replace_lines(ed.lines, ed.row - 1, 2, [joined]), row: ed.row - 1, col: String.byte_size(above) }, Editing)
+          _ -> (ed, Editing)
+        end
+      KLeft -> ({ ed with col: clamp(ed.col - 1, 0, String.byte_size(current(ed))) }, Editing)
+      KRight -> ({ ed with col: clamp(ed.col + 1, 0, String.byte_size(current(ed))) }, Editing)
+      KUp -> (history_older(ed), Editing)
+      KDown -> (history_newer(ed), Editing)
+      _ -> (ed, Editing)
+    end
+  end
+
+  pfn insert_text(ed : Ed, s : String) : Ed do
+    let line = current(ed)
+    let edited = String.slice(line, 0, ed.col) ++ s ++ String.slice(line, ed.col, String.byte_size(line) - ed.col)
+    { ed with lines: set_line(ed.lines, ed.row, edited), col: ed.col + String.byte_size(s) }
+  end
+
+  -- ── Command line (after `:`) ─────────────────────────────────────────
+
+  pfn command_key(ed : Ed, key : Key) : (Ed, Outcome) do
+    match key do
+      KEsc -> ({ ed with mode: NormalMode, cmdline: "" }, Editing)
+      KEnter -> ({ ed with mode: NormalMode, cmdline: "" }, ExCommand(ed.cmdline))
+      KBackspace ->
+        if ed.cmdline == "" do
+          ({ ed with mode: NormalMode }, Editing)
+        else
+          ({ ed with cmdline: String.slice(ed.cmdline, 0, String.byte_size(ed.cmdline) - 1) }, Editing)
+        end
+      KChar(b) -> ({ ed with cmdline: ed.cmdline ++ chr(b) }, Editing)
+      _ -> (ed, Editing)
+    end
+  end
+
+  -- ── Normal mode ──────────────────────────────────────────────────────
+
+  pfn normal_key(ed : Ed, key : Key) : (Ed, Outcome) do
+    match key do
+      KChar(b) ->
+        match do
+          ed.r_pending -> (replace_char(ed, b), Editing)
+          ed.g_pending ->
+            let reset = { ed with g_pending: false }
+            if b == 103 do (motion(reset, 103103), Editing) else (clear_pending(reset), Editing) end
+          b >= 49 && b <= 57 -> ({ ed with count: ed.count * 10 + (b - 48) }, Editing)
+          b == 48 && ed.count > 0 -> ({ ed with count: ed.count * 10 }, Editing)
+          _ -> normal_char(ed, b)
+        end
+      KEnter ->
+        let t = text(ed)
+        if String.trim(t) == "" do (ed, Editing) else (new(Cons(t, ed.history)), Submitted(t)) end
+      KEsc -> (clear_pending(ed), Editing)
+      KLeft -> (motion(ed, 104), Editing)
+      KRight -> (motion(ed, 108), Editing)
+      KUp -> (history_older(ed), Editing)
+      KDown -> (history_newer(ed), Editing)
+      KBackspace -> (motion(ed, 104), Editing)
+      _ -> (ed, Editing)
+    end
+  end
+
+  -- One printable key in normal mode, after counts and prefixes.
+  pfn normal_char(ed : Ed, b : Int) : (Ed, Outcome) do
+    let n = times(ed)
+    match do
+      -- leaving the entry upwards, into the session above it
+      b == 107 && ed.row == 0 && ed.pending == OpNone -> (clear_pending(ed), LeaveUp)
+      is_motion(b) -> (motion(ed, b), Editing)
+      b == 103 -> ({ ed with g_pending: true }, Editing)
+      b == 58 -> ({ (clear_pending(ed)) with mode: CommandMode, cmdline: "" }, Editing)
+      b == 114 -> ({ ed with r_pending: true }, Editing)
+      b == 117 -> (undo(ed), Editing)
+      ed.pending != OpNone -> (operator_again(ed, b), Editing)
+      b == 100 -> ({ ed with pending: OpDelete }, Editing)
+      b == 99 -> ({ ed with pending: OpChange }, Editing)
+      b == 121 -> ({ ed with pending: OpYank }, Editing)
+      b == 105 -> (enter_insert(ed, ed.col), Editing)
+      b == 97 -> (enter_insert(ed, clamp(ed.col + 1, 0, String.byte_size(current(ed)))), Editing)
+      b == 73 -> (enter_insert(ed, first_non_blank(current(ed))), Editing)
+      b == 65 -> (enter_insert(ed, String.byte_size(current(ed))), Editing)
+      b == 111 -> (open_line(ed, ed.row + 1), Editing)
+      b == 79 -> (open_line(ed, ed.row), Editing)
+      b == 120 -> (delete_chars(ed, ed.col, n), Editing)
+      b == 88 -> (delete_before(ed, n), Editing)
+      b == 68 -> (operate(save(ed), OpDelete, ed.col, String.byte_size(current(ed))), Editing)
+      b == 67 -> (operate(save(ed), OpChange, ed.col, String.byte_size(current(ed))), Editing)
+      b == 112 -> (paste(ed, true), Editing)
+      b == 80 -> (paste(ed, false), Editing)
+      b == 74 -> (join_lines(ed), Editing)
+      _ -> (clear_pending(ed), Editing)
+    end
+  end
+
+  pfn is_motion(b : Int) : Bool do
+    List.any([104, 108, 106, 107, 119, 98, 101, 48, 94, 36, 71], fn m -> m == b)
+  end
+
+  pfn times(ed : Ed) : Int do
+    if ed.count > 0 do ed.count else 1 end
+  end
+
+  pfn clear_pending(ed : Ed) : Ed do
+    { ed with pending: OpNone, count: 0, g_pending: false, r_pending: false }
+  end
+
+  -- ── Motions ──────────────────────────────────────────────────────────
+
+  -- A motion moves the cursor, or, with an operator pending, applies the
+  -- operator over the text it moves across. 103103 stands for `gg`.
+  pfn motion(ed : Ed, m : Int) : Ed do
+    let n = times(ed)
+    match ed.pending do
+      OpNone -> clear_pending(move(ed, m, n))
+      op ->
+        let line = current(ed)
+        let target = (move(ed, m, n)).col
+        let len = String.byte_size(line)
+        match do
+          m == 106 || m == 107 || m == 71 || m == 103103 ->
+            -- line motions act on whole lines; only within one line here
+            clear_pending(ed)
+          m == 101 || m == 36 ->
+            -- inclusive motions take the character under the target too
+            operate(save(ed), op, ed.col, clamp(target + 1, 0, len))
+          m == 119 && op == OpChange ->
+            -- `cw` changes to the end of the word, as vim does
+            operate(save(ed), op, ed.col, clamp(word_end(line, ed.col, n) + 1, 0, len))
+          target < ed.col -> operate(save(ed), op, target, ed.col)
+          _ -> operate(save(ed), op, ed.col, target)
+        end
+    end
+  end
+
+  pfn move(ed : Ed, m : Int, n : Int) : Ed do
+    let line = current(ed)
+    let last_row = List.length(ed.lines) - 1
+    match do
+      m == 104 -> { ed with col: clamp(ed.col - n, 0, max_normal_col(line)) }
+      m == 108 -> { ed with col: clamp(ed.col + n, 0, max_normal_col(line)) }
+      m == 106 -> fit_col({ ed with row: clamp(ed.row + n, 0, last_row) })
+      m == 107 -> fit_col({ ed with row: clamp(ed.row - n, 0, last_row) })
+      m == 119 -> { ed with col: clamp(word_start_after(line, ed.col, n), 0, String.byte_size(line)) }
+      m == 98 -> { ed with col: word_start_before(line, ed.col, n) }
+      m == 101 -> { ed with col: clamp(word_end(line, ed.col, n), 0, max_normal_col(line)) }
+      m == 48 -> { ed with col: 0 }
+      m == 94 -> { ed with col: clamp(first_non_blank(line), 0, max_normal_col(line)) }
+      m == 36 -> { ed with col: max_normal_col(line) }
+      m == 71 -> fit_col({ ed with row: if ed.count > 0 do clamp(ed.count - 1, 0, last_row) else last_row end })
+      m == 103103 -> fit_col({ ed with row: if ed.count > 0 do clamp(ed.count - 1, 0, last_row) else 0 end })
+      _ -> ed
+    end
+  end
+
+  pfn fit_col(ed : Ed) : Ed do
+    { ed with col: clamp(ed.col, 0, max_normal_col(current(ed))) }
+  end
+
+  -- In normal mode the cursor sits on a character, so the last column is
+  -- one before the end (0 on an empty line).
+  pfn max_normal_col(line : String) : Int do
+    let len = String.byte_size(line)
+    if len == 0 do 0 else len - 1 end
+  end
+
+  -- Character classes for word motions: 0 blank, 1 word, 2 punctuation.
+  pfn class_at(line : String, i : Int) : Int do
+    let b = string_byte_at(line, i)
+    match do
+      b < 0 -> 0
+      b == 32 || b == 9 -> 0
+      (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 -> 1
+      _ -> 2
+    end
+  end
+
+  pfn word_start_after(line : String, col : Int, n : Int) : Int do
+    if n <= 0 do col else word_start_after(line, next_word(line, col), n - 1) end
+  end
+
+  pfn next_word(line : String, col : Int) : Int do
+    let len = String.byte_size(line)
+    let c = class_at(line, col)
+    let past_run = if c == 0 do col else skip_class(line, col, c, len) end
+    skip_class(line, past_run, 0, len)
+  end
+
+  pfn skip_class(line : String, i : Int, c : Int, len : Int) : Int do
+    if i < len && class_at(line, i) == c do skip_class(line, i + 1, c, len) else i end
+  end
+
+  pfn word_start_before(line : String, col : Int, n : Int) : Int do
+    if n <= 0 || col <= 0 do col else word_start_before(line, prev_word(line, col), n - 1) end
+  end
+
+  pfn prev_word(line : String, col : Int) : Int do
+    let i = skip_back(line, col - 1, 0)
+    if i < 0 do 0 else start_of_run(line, i, class_at(line, i)) end
+  end
+
+  -- Step left from `i` while the class is `c`; the index of the first
+  -- character that is not, or -1.
+  pfn skip_back(line : String, i : Int, c : Int) : Int do
+    if i >= 0 && class_at(line, i) == c do skip_back(line, i - 1, c) else i end
+  end
+
+  pfn start_of_run(line : String, i : Int, c : Int) : Int do
+    if i > 0 && class_at(line, i - 1) == c do start_of_run(line, i - 1, c) else i end
+  end
+
+  pfn word_end(line : String, col : Int, n : Int) : Int do
+    if n <= 0 do col else word_end(line, next_end(line, col), n - 1) end
+  end
+
+  pfn next_end(line : String, col : Int) : Int do
+    let len = String.byte_size(line)
+    let i = skip_class(line, col + 1, 0, len)
+    if i >= len do col else skip_class(line, i, class_at(line, i), len) - 1 end
+  end
+
+  pfn first_non_blank(line : String) : Int do
+    skip_class(line, 0, 0, String.byte_size(line))
+  end
+
+  -- ── Operators and edits ──────────────────────────────────────────────
+
+  -- Apply `op` to columns [from, to) of the current line.
+  pfn operate(ed : Ed, op : Op, from : Int, to : Int) : Ed do
+    let line = current(ed)
+    let taken = String.slice(line, from, to - from)
+    let rest = String.slice(line, 0, from) ++ String.slice(line, to, String.byte_size(line) - to)
+    match op do
+      OpYank -> clear_pending({ (pop_undo(ed)) with reg: taken, linewise: false, col: from })
+      OpChange -> clear_pending({ ed with lines: set_line(ed.lines, ed.row, rest), reg: taken, linewise: false, col: from, mode: InsertMode })
+      _ ->
+        let cleared = { ed with lines: set_line(ed.lines, ed.row, rest), reg: taken, linewise: false }
+        clear_pending({ cleared with col: clamp(from, 0, max_normal_col(rest)) })
+    end
+  end
+
+  -- `dd`, `cc`, `yy`: the operator letter typed twice acts on whole lines.
+  pfn operator_again(ed : Ed, b : Int) : Ed do
+    let same = match ed.pending do
+      OpDelete -> b == 100
+      OpChange -> b == 99
+      OpYank -> b == 121
+      OpNone -> false
+    end
+    if not(same) do
+      clear_pending(ed)
+    else
+      let n = clamp(times(ed), 1, List.length(ed.lines) - ed.row)
+      let taken = String.join(List.take(List.drop(ed.lines, ed.row), n), "\n")
+      match ed.pending do
+        OpYank -> clear_pending({ ed with reg: taken, linewise: true })
+        OpChange ->
+          let saved = save(ed)
+          clear_pending({ saved with lines: replace_lines(ed.lines, ed.row, n, [""]), reg: taken, linewise: true, col: 0, mode: InsertMode })
+        _ ->
+          let saved = save(ed)
+          let remaining = replace_lines(ed.lines, ed.row, n, [])
+          let lines = match remaining do
+            Nil -> [""]
+            _ -> remaining
+          end
+          clear_pending(fit_col({ saved with lines: lines, reg: taken, linewise: true, row: clamp(ed.row, 0, List.length(lines) - 1) }))
+      end
+    end
+  end
+
+  pfn delete_chars(ed : Ed, from : Int, n : Int) : Ed do
+    let len = String.byte_size(current(ed))
+    if len == 0 do clear_pending(ed) else operate(save(ed), OpDelete, from, clamp(from + n, 0, len)) end
+  end
+
+  pfn delete_before(ed : Ed, n : Int) : Ed do
+    let from = clamp(ed.col - n, 0, ed.col)
+    if from == ed.col do clear_pending(ed) else operate(save(ed), OpDelete, from, ed.col) end
+  end
+
+  pfn replace_char(ed : Ed, b : Int) : Ed do
+    let line = current(ed)
+    if String.byte_size(line) == 0 do
+      clear_pending(ed)
+    else
+      let saved = save(ed)
+      let edited = String.slice(line, 0, ed.col) ++ chr(b) ++ String.slice(line, ed.col + 1, String.byte_size(line) - ed.col - 1)
+      clear_pending({ saved with lines: set_line(ed.lines, ed.row, edited) })
+    end
+  end
+
+  pfn enter_insert(ed : Ed, col : Int) : Ed do
+    let saved = save(ed)
+    clear_pending({ saved with mode: InsertMode, col: col })
+  end
+
+  pfn open_line(ed : Ed, at : Int) : Ed do
+    let saved = save(ed)
+    clear_pending({ saved with lines: replace_lines(ed.lines, at, 0, [""]), row: at, col: 0, mode: InsertMode })
+  end
+
+  pfn paste(ed : Ed, after : Bool) : Ed do
+    if ed.reg == "" do
+      clear_pending(ed)
+    else
+      let saved = save(ed)
+      if ed.linewise do
+        let at = if after do ed.row + 1 else ed.row end
+        clear_pending({ saved with lines: replace_lines(ed.lines, at, 0, String.split(ed.reg, "\n")), row: at, col: 0 })
+      else
+        let line = current(ed)
+        let at = if after && String.byte_size(line) > 0 do ed.col + 1 else ed.col end
+        let edited = String.slice(line, 0, at) ++ ed.reg ++ String.slice(line, at, String.byte_size(line) - at)
+        clear_pending({ saved with lines: set_line(ed.lines, ed.row, edited), col: at + String.byte_size(ed.reg) - 1 })
+      end
+    end
+  end
+
+  pfn join_lines(ed : Ed) : Ed do
+    if ed.row >= List.length(ed.lines) - 1 do
+      clear_pending(ed)
+    else
+      let saved = save(ed)
+      let here = current(ed)
+      let below = String.trim_start(line_at(ed.lines, ed.row + 1))
+      let sep = if here == "" || below == "" do "" else " " end
+      clear_pending({ saved with lines: replace_lines(ed.lines, ed.row, 2, [here ++ sep ++ below]), col: String.byte_size(here) })
+    end
+  end
+
+  -- ── Undo ─────────────────────────────────────────────────────────────
+
+  -- Remember the state before an edit.
+  pfn save(ed : Ed) : Ed do
+    { ed with undo: Cons({ lines: ed.lines, row: ed.row, col: ed.col }, ed.undo) }
+  end
+
+  pfn pop_undo(ed : Ed) : Ed do
+    match ed.undo do
+      Cons(_, rest) -> { ed with undo: rest }
+      Nil -> ed
+    end
+  end
+
+  pfn undo(ed : Ed) : Ed do
+    match ed.undo do
+      Nil -> clear_pending(ed)
+      Cons(s, rest) -> clear_pending(fit_col({ ed with lines: s.lines, row: s.row, col: s.col, undo: rest }))
+    end
+  end
+
+  -- ── History ──────────────────────────────────────────────────────────
+
+  pfn history_older(ed : Ed) : Ed do
+    let next = ed.hist_pos + 1
+    match List.drop(ed.history, next) do
+      Nil -> ed
+      Cons(entry, _) ->
+        let draft = if ed.hist_pos == -1 do ed.lines else ed.draft end
+        show_entry({ ed with hist_pos: next, draft: draft }, String.split(entry, "\n"))
+    end
+  end
+
+  pfn history_newer(ed : Ed) : Ed do
+    match do
+      ed.hist_pos <= -1 -> ed
+      ed.hist_pos == 0 -> show_entry({ ed with hist_pos: -1 }, ed.draft)
+      _ ->
+        match List.drop(ed.history, ed.hist_pos - 1) do
+          Cons(entry, _) -> show_entry({ ed with hist_pos: ed.hist_pos - 1 }, String.split(entry, "\n"))
+          Nil -> ed
+        end
+    end
+  end
+
+  pfn show_entry(ed : Ed, lines : List(String)) : Ed do
+    let last = List.length(lines) - 1
+    let row = if last < 0 do 0 else last end
+    let col = String.byte_size(line_at(lines, row))
+    let fitted = { ed with lines: lines, row: row, col: col }
+    match ed.mode do
+      InsertMode -> fitted
+      _ -> fit_col(fitted)
+    end
+  end
+
+  -- ── Lines ────────────────────────────────────────────────────────────
+
+  pfn line_at(lines : List(String), i : Int) : String do
+    match List.drop(lines, i) do
+      Cons(l, _) -> l
+      Nil -> ""
+    end
+  end
+
+  pfn set_line(lines : List(String), i : Int, s : String) : List(String) do
+    replace_lines(lines, i, 1, [s])
+  end
+
+  -- Replace `n` lines starting at `i` with `new_lines`.
+  pfn replace_lines(lines : List(String), i : Int, n : Int, new_lines : List(String)) : List(String) do
+    List.append(List.take(lines, i), List.append(new_lines, List.drop(lines, i + n)))
+  end
+
+  pfn clamp(x : Int, lo : Int, hi : Int) : Int do
+    match do
+      hi < lo -> lo
+      x < lo -> lo
+      x > hi -> hi
+      _ -> x
+    end
+  end
+
+  pfn chr(b : Int) : String do
+    match String.from_codepoint(b) do
+      Some(s) -> s
+      None -> ""
+    end
+  end
+
+end

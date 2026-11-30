@@ -1,0 +1,106 @@
+-- Vim behaviours of the prompt's editor, one case each.
+--
+-- Run: MARCH_LIB_PATH=lib march test/vi_test.march
+--
+-- Keys are written as text, with <Esc>, <CR>, <BS>, <Up>, <Down>, <C-d>
+-- for special keys, so a case reads like what you would type.
+mod ViTest do
+  needs IO.Console
+
+  fn keys(s : String) : List(Vi.Key) do
+    keys_go(s, 0, String.byte_size(s), [])
+  end
+
+  fn keys_go(s : String, i : Int, n : Int, acc : List(Vi.Key)) : List(Vi.Key) do
+    if i >= n do
+      List.reverse(acc)
+    else
+      match special(s, i) do
+        Some((k, len)) -> keys_go(s, i + len, n, Cons(k, acc))
+        None -> keys_go(s, i + 1, n, Cons(Vi.KChar(string_byte_at(s, i)), acc))
+      end
+    end
+  end
+
+  fn special(s : String, i : Int) : Option((Vi.Key, Int)) do
+    let names = [("<Esc>", Vi.KEsc), ("<CR>", Vi.KEnter), ("<BS>", Vi.KBackspace),
+                 ("<Up>", Vi.KUp), ("<Down>", Vi.KDown), ("<C-d>", Vi.KCtrlD)]
+    List.fold_left(names, None, fn (found, pair) -> do
+      let (name, k) = pair
+      match found do
+        Some(_) -> found
+        None ->
+          if String.slice(s, i, String.byte_size(name)) == name do Some((k, String.byte_size(name))) else None end
+      end
+    end)
+  end
+
+  fn run(s : String) : (Vi.Ed, Vi.Outcome) do
+    Vi.feed(Vi.new([]), keys(s))
+  end
+
+  fn text_after(s : String) : String do
+    let (ed, _) = run(s)
+    Vi.text(ed)
+  end
+
+  fn check(name : String, ok : Bool) : Unit do
+    Authority.ignore(println((if ok do "pass  " else "FAIL  " end) ++ name))
+  end
+
+  fn expect_text(typed : String, expected : String) : Unit do
+    let got = text_after(typed)
+    check(typed ++ "  =>  " ++ expected, got == expected)
+    if got != expected do Authority.ignore(println("      got: " ++ got)) else () end
+  end
+
+  fn main() needs IO.Console do
+    expect_text("hello world<Esc>", "hello world")
+    expect_text("hello world<Esc>0dw", "world")
+    expect_text("one two three<Esc>0wcwTWO<Esc>", "one TWO three")
+    expect_text("one two<Esc>0de", " two")
+    expect_text("one two<Esc>$db", "one o")
+    expect_text("hello<Esc>0d$", "")
+    expect_text("hello<Esc>0x", "ello")
+    expect_text("aaaa<Esc>03x", "a")
+    expect_text("hello<Esc>xu", "hello")
+    expect_text("hello<Esc>0rj", "jello")
+    expect_text("hello<Esc>0cwbye<Esc>", "bye")
+    expect_text("hello<Esc>A!<Esc>", "hello!")
+    expect_text("hello<Esc>0Iah <Esc>", "ah hello")
+    expect_text("foo<Esc>yyp", "foo\nfoo")
+    expect_text("foo<Esc>yyP", "foo\nfoo")
+    expect_text("ab<CR>cd<Esc>kdd", "cd")
+    expect_text("one<Esc>otwo<Esc>", "one\ntwo")
+    expect_text("one<Esc>Otwo<Esc>", "two\none")
+    expect_text("a<CR>b<Esc>kJ", "a b")
+    expect_text("hello<Esc>dd", "")
+    expect_text("ab<BS>c<Esc>", "ac")
+    expect_text("a<CR>b<Esc>0i<BS><Esc>", "ab")
+    expect_text("hello<Esc>0yw$p", "hellohello")
+    expect_text("one two<Esc>0dwP", "one two")
+
+    let (e1, _) = run("3 words here<Esc>02w")
+    check("2w moves two words", e1.col == 8)
+    let (e2, _) = run("hello<Esc>")
+    check("Esc leaves insert mode on the last character", e2.mode == Vi.NormalMode && e2.col == 4)
+    let (_, o1) = run("hi<Esc><CR>")
+    check("Enter in normal mode submits the entry", o1 == Vi.Submitted("hi"))
+    let (e3, o2) = run("hi<CR>there<Esc><CR>")
+    check("a multi-line entry submits whole, and the editor starts fresh",
+      o2 == Vi.Submitted("hi\nthere") && Vi.text(e3) == "" && e3.history == ["hi\nthere"])
+    let (e4, _) = Vi.feed(Vi.new(["older", "newest"]), keys("<Up>"))
+    check("Up recalls the most recent entry", Vi.text(e4) == "older")
+    let (e5, _) = Vi.feed(Vi.new(["older", "newest"]), keys("draft<Up><Up><Down><Down>"))
+    check("Down past the newest entry brings back the draft", Vi.text(e5) == "draft")
+    let (_, o3) = run("<Esc>:q<CR>")
+    check(":q runs as a command", o3 == Vi.ExCommand("q"))
+    let (_, o4) = run("<Esc>k")
+    check("k on the first line leaves the entry upwards", o4 == Vi.LeaveUp)
+    let (_, o5) = run("<C-d>")
+    check("Ctrl-D on an empty entry asks to quit", o5 == Vi.QuitRequested)
+    let (decoded, rest) = Vi.decode([27, 91, 65, 104, 27, 27, 91])
+    check("decode: arrows, plain keys, Esc, and an unfinished sequence",
+      decoded == [Vi.KUp, Vi.KChar(104), Vi.KEsc] && rest == [27, 91])
+  end
+end

@@ -1,0 +1,175 @@
+-- Diff: what changed between two versions of a file, line by line.
+--
+-- `lines` computes a longest-common-subsequence diff. The common prefix and
+-- suffix are set aside first, since a revision usually changes one region,
+-- so the quadratic table only covers the part that differs. `hunks` then
+-- keeps a few lines of context around each change and folds the rest.
+
+mod Diff do
+  cap verified
+
+  type Edit = Same(Int, String) | Added(Int, String) | Removed(String)
+
+  -- A run of changes with its context, or a stretch of unchanged lines
+  -- that was folded away.
+  type Piece = Lines(List(Edit)) | Folded(Int)
+
+  doc "The edits that turn `old` into `new`. Same and Added carry the new file's line number."
+  fn lines(old : String, new : String) : List(Edit) do
+    let a = split_lines(old)
+    let b = split_lines(new)
+    let prefix = common_prefix(a, b, 0)
+    let a2 = List.drop(a, prefix)
+    let b2 = List.drop(b, prefix)
+    let suffix = common_prefix(List.reverse(a2), List.reverse(b2), 0)
+    let mid_a = List.take(a2, List.length(a2) - suffix)
+    let mid_b = List.take(b2, List.length(b2) - suffix)
+    let head = numbered_same(List.take(b, prefix), 1)
+    let middle = lcs_edits(Array.from_list(mid_a), Array.from_list(mid_b), prefix + 1)
+    let tail = numbered_same(List.drop(b2, List.length(b2) - suffix), prefix + List.length(mid_b) + 1)
+    List.append(head, List.append(middle, tail))
+  end
+
+  doc "How many lines were added and removed."
+  fn counts(edits : List(Edit)) : (Int, Int) do
+    List.fold_left(edits, (0, 0), fn (acc, e) -> do
+      let (plus, minus) = acc
+      match e do
+        Added(_, _) -> (plus + 1, minus)
+        Removed(_) -> (plus, minus + 1)
+        Same(_, _) -> (plus, minus)
+      end
+    end)
+  end
+
+  doc "Group edits into changes with `context` unchanged lines around each; fold the rest."
+  fn hunks(edits : List(Edit), context : Int) : List(Piece) do
+    let arr = Array.from_list(edits)
+    let n = Array.length(arr)
+    let keep = List.map(List.range(0, n), fn i -> near_change(arr, i, context, n))
+    group(List.zip(edits, keep), [], [], 0)
+  end
+
+  -- ── Grouping ─────────────────────────────────────────────────────────
+
+  pfn near_change(arr : Array.PVec(Edit), i : Int, context : Int, n : Int) : Bool do
+    let lo = if i - context < 0 do 0 else i - context end
+    let hi = if i + context > n - 1 do n - 1 else i + context end
+    any_change(arr, lo, hi)
+  end
+
+  pfn any_change(arr : Array.PVec(Edit), i : Int, hi : Int) : Bool do
+    if i > hi do
+      false
+    else
+      match at(arr, i, Same(0, "")) do
+        Same(_, _) -> any_change(arr, i + 1, hi)
+        _ -> true
+      end
+    end
+  end
+
+  -- Walk the edits, collecting kept lines into the current piece and
+  -- counting runs of dropped ones.
+  pfn group(xs : List((Edit, Bool)), cur : List(Edit), out : List(Piece), folded : Int) : List(Piece) do
+    match xs do
+      Nil -> List.reverse(flush(cur, flush_fold(folded, out)))
+      Cons((e, true), rest) -> group(rest, Cons(e, cur), flush_fold(folded, out), 0)
+      Cons((_, false), rest) -> group(rest, [], flush(cur, out), folded + 1)
+    end
+  end
+
+  pfn flush(cur : List(Edit), out : List(Piece)) : List(Piece) do
+    match cur do
+      Nil -> out
+      _ -> Cons(Lines(List.reverse(cur)), out)
+    end
+  end
+
+  pfn flush_fold(folded : Int, out : List(Piece)) : List(Piece) do
+    if folded == 0 do out else Cons(Folded(folded), out) end
+  end
+
+  -- ── The diff itself ──────────────────────────────────────────────────
+
+  -- Every read goes through here. The guard sits beside the read so the
+  -- refinement checker proves the bound; with the guard anywhere else (a
+  -- length passed in, a check in the caller) it cannot, and `Array.get`
+  -- would be accepted unproved. In-bounds reads never see the default.
+  pfn at(v : Array.PVec(a), i : Int, d : a) : a do
+    if i >= 0 && i < Array.length(v) do Array.get(v, i) else d end
+  end
+
+  pfn split_lines(s : String) : List(String) do
+    if s == "" do [] else String.split(String.trim_end(s), "\n") end
+  end
+
+  pfn common_prefix(a : List(String), b : List(String), k : Int) : Int do
+    match (a, b) do
+      (Cons(x, xs), Cons(y, ys)) when x == y -> common_prefix(xs, ys, k + 1)
+      _ -> k
+    end
+  end
+
+  pfn numbered_same(xs : List(String), first : Int) : List(Edit) do
+    List.map(List.zip(List.range(first, first + List.length(xs)), xs), fn pair -> do
+      let (n, l) = pair
+      Same(n, l)
+    end)
+  end
+
+  -- table[i] is the row of LCS lengths for a[i..] against b[j..], j = 0..m.
+  pfn lcs_edits(a : Array.PVec(String), b : Array.PVec(String), first : Int) : List(Edit) do
+    let n = Array.length(a)
+    let m = Array.length(b)
+    let last = Array.from_list(List.map(List.range(0, m + 1), fn _ -> 0))
+    let table = build_rows(a, b, n - 1, m, [last])
+    walk(a, b, Array.from_list(table), 0, 0, n, m, first, [])
+  end
+
+  -- Rows from the bottom up; returns them in order, row 0 first.
+  pfn build_rows(a : Array.PVec(String), b : Array.PVec(String), i : Int, m : Int, rows : List(Array.PVec(Int))) : List(Array.PVec(Int)) do
+    match rows do
+      Nil -> rows
+      Cons(below, _) ->
+        if i < 0 do
+          rows
+        else
+          let row = Array.from_list(build_row(a, b, i, m - 1, below, [0]))
+          build_rows(a, b, i - 1, m, Cons(row, rows))
+        end
+    end
+  end
+
+  -- One row, right to left; `acc` holds cells j+1..m, nearest first.
+  pfn build_row(a : Array.PVec(String), b : Array.PVec(String), i : Int, j : Int, below : Array.PVec(Int), acc : List(Int)) : List(Int) do
+    if j < 0 do
+      acc
+    else
+      let right = match acc do
+        Cons(r, _) -> r
+        Nil -> 0
+      end
+      let cell = if at(a, i, "") == at(b, j, "") do
+        1 + at(below, j + 1, 0)
+      else
+        let down = at(below, j, 0)
+        if down > right do down else right end
+      end
+      build_row(a, b, i, j - 1, below, Cons(cell, acc))
+    end
+  end
+
+  pfn walk(a : Array.PVec(String), b : Array.PVec(String), t : Array.PVec(Array.PVec(Int)), i : Int, j : Int, n : Int, m : Int, line : Int, acc : List(Edit)) : List(Edit) do
+    match do
+      i >= n && j >= m -> List.reverse(acc)
+      i < n && j < m && at(a, i, "") == at(b, j, "") ->
+        walk(a, b, t, i + 1, j + 1, n, m, line + 1, Cons(Same(line, at(b, j, "")), acc))
+      -- On a tie, remove before adding, so a replaced line reads old then new.
+      i < n && (j >= m || at(at(t, i + 1, Array.empty()), j, 0) >= at(at(t, i, Array.empty()), j + 1, 0)) ->
+        walk(a, b, t, i + 1, j, n, m, line, Cons(Removed(at(a, i, "")), acc))
+      _ -> walk(a, b, t, i, j + 1, n, m, line + 1, Cons(Added(line, at(b, j, "")), acc))
+    end
+  end
+
+end

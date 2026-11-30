@@ -1,0 +1,232 @@
+-- Ui: where the Oracle's output goes.
+--
+-- Two ways to show a session, behind one interface, so the Oracle's flow
+-- does not care which it is talking to:
+--
+--   Line mode prints as it goes: for a stub given on the command line,
+--   for output piped to a file, and for the tests. Code is highlighted as
+--   it streams (its line is redrawn in place); thinking is printed as it
+--   comes, since a long paragraph wraps and could not be redrawn.
+--
+--   Screen mode is the full-screen live view (View): every piece the model
+--   writes is drawn into it as it arrives, keys are handled while it
+--   writes, and when the machine finishes, the view jumps to the top of
+--   what you have not read yet.
+--
+-- Both keep a session log, a plain-text record of everything shown.
+
+mod Ui do
+  needs IO.Console
+  needs IO.Process
+  needs IO.FileWrite
+
+  type UiMode = LineMode | ScreenMode
+
+  type Ui = {
+    mode : UiMode,
+    view : View.View,
+    rows : Int,
+    log : String,
+    bottom : List(String),
+    hint : String
+  }
+
+  doc "Line mode: print as it goes."
+  fn lines(log : String) : Ui do
+    { mode: LineMode, view: View.new(40), rows: 0, log: log, bottom: [], hint: "" }
+  end
+
+  doc "Screen mode on a terminal with `rows` rows."
+  fn screen(rows : Int, log : String) : Ui do
+    { mode: ScreenMode, view: View.new(rows - 1), rows: rows, log: log, bottom: [], hint: "" }
+  end
+
+  fn is_screen(u : Ui) : Bool do
+    match u.mode do
+      ScreenMode -> true
+      LineMode -> false
+    end
+  end
+
+  -- ── Writing ──────────────────────────────────────────────────────────
+
+  doc "Show complete lines of text in one style."
+  fn say(u : Ui, style : View.LineStyle, text : String) : Ui do
+    log(u, text ++ "\n")
+    let v = View.fit(View.add(u.view, style, text))
+    match u.mode do
+      LineMode ->
+        let pre = if u.view.open do "\x1b[0m\n" else "" end
+        let shown = List.map(String.split(text, "\n"), fn t -> View.render_line({ style: style, text: t }))
+        out(pre ++ String.join(shown, "\n") ++ "\n")
+        { u with view: v }
+      ScreenMode -> redraw({ u with view: v })
+    end
+  end
+
+  doc "Show text as it streams in."
+  fn stream(u : Ui, style : View.LineStyle, chunk : String) : Ui do
+    log(u, chunk)
+    let before = u.view
+    let v = View.fit(View.stream(before, style, chunk))
+    match u.mode do
+      ScreenMode -> redraw({ u with view: v })
+      LineMode ->
+        match style do
+          View.SCode ->
+            -- redraw the code line being written, so it is highlighted as it grows
+            let first = if before.open do View.size(before) - 1 else View.size(before) end
+            let last = View.size(v) - 1
+            let shown = List.map(List.range(first, last + 1), fn i -> do
+              let l = View.line(v, i)
+              "\r\x1b[2K" ++ View.render_line(l) ++ (if i < last do "\n" else "" end)
+            end)
+            out(String.join(shown, ""))
+          _ -> out(View.render_line({ style: style, text: chunk }))
+        end
+        { u with view: v }
+    end
+  end
+
+  doc "The model has started or stopped writing into the session."
+  fn set_live(u : Ui, live : Bool) : Ui do
+    let v = View.fit(View.set_live(u.view, live))
+    let pre = if not(live) && u.view.open do "\x1b[0m\n" else "" end
+    match u.mode do
+      LineMode ->
+        out(pre)
+        { u with view: v }
+      ScreenMode -> redraw({ u with view: v })
+    end
+  end
+
+  doc "What follows is the model's next stretch of writing: a new unread chunk."
+  fn begin_chunk(u : Ui) : Ui do
+    { u with view: View.begin_chunk(u.view) }
+  end
+
+  doc """
+  The machine has finished: close the chunk and, on screen, jump to the top
+  of the latest unread chunk so that it gets read.
+  """
+  fn finished(u : Ui) : Ui do
+    let closed = View.close_chunk(View.set_live(u.view, false))
+    match u.mode do
+      LineMode -> { u with view: closed }
+      ScreenMode -> redraw({ u with view: View.jump_unread(closed) })
+    end
+  end
+
+  -- ── Keys while the model writes ──────────────────────────────────────
+
+  doc """
+  A turn between socket reads: handle a key if one was typed. Returns true
+  to cancel what the model is writing (Ctrl-C).
+  """
+  fn poll(u : Ui) : (Ui, Bool) do
+    match u.mode do
+      LineMode -> (u, false)
+      ScreenMode ->
+        match Term.poll_key() do
+          None -> (u, false)
+          Some(k) ->
+            let (v, outcome) = View.step(u.view, k)
+            let moved = redraw({ u with view: v })
+            (moved, outcome == View.VCancel)
+        end
+    end
+  end
+
+  doc """
+  Ask a yes/no question. On screen you are first taken to what you have
+  not read (what the question is about), and can move, fold and read
+  before answering: y or Enter for yes, n or Esc for no.
+  """
+  fn confirm(u : Ui, question : String) : (Ui, Bool) do
+    match u.mode do
+      LineMode ->
+        out(question ++ " [Y/n] ")
+        let answer = read_answer([])
+        (u, not(String.starts_with(String.to_lowercase(String.trim(answer)), "n")))
+      ScreenMode ->
+        let asked = say(u, View.SWarn, question ++ "  (y yes · n no · j k L to read first)")
+        let shown = redraw({ asked with view: View.jump_unread(View.close_chunk(asked.view)) })
+        Term.raw()
+        let result = answer_keys(shown)
+        Term.raw_poll()
+        result
+    end
+  end
+
+  pfn answer_keys(u : Ui) : (Ui, Bool) do
+    match Term.key() do
+      Vi.KChar(121) -> (u, true)
+      Vi.KChar(89) -> (u, true)
+      Vi.KEnter -> (u, true)
+      Vi.KChar(110) -> (u, false)
+      Vi.KChar(78) -> (u, false)
+      Vi.KEsc -> (u, false)
+      k ->
+        let (v, _) = View.step(u.view, k)
+        answer_keys(redraw({ u with view: v }))
+    end
+  end
+
+  pfn read_answer(acc : List(String)) : String do
+    match IO.read_byte() do
+      Ok(b) when b >= 0 && b != 10 && b != 13 ->
+        let ch = match String.from_codepoint(b) do
+          Some(c) -> c
+          None -> ""
+        end
+        read_answer(Cons(ch, acc))
+      _ -> String.join(List.reverse(acc), "")
+    end
+  end
+
+  -- ── Drawing the screen ───────────────────────────────────────────────
+
+  doc "Lines to keep below the view (the prompt), and the status hint."
+  fn set_bottom(u : Ui, bottom : List(String), hint : String) : Ui do
+    let height = u.rows - 1 - List.length(bottom)
+    { u with bottom: bottom, hint: hint, view: View.fit({ u.view with height: if height < 3 do 3 else height end }) }
+  end
+
+  doc "Draw the whole screen: the view, a status line, then the prompt."
+  fn redraw(u : Ui) : Ui do
+    match u.mode do
+      LineMode -> u
+      ScreenMode ->
+        let focused = List.length(u.bottom) == 0 || u.hint == ""
+        let body = View.render(u.view, focused)
+        let rows = List.append(body, Cons(status(u), u.bottom))
+        out("\x1b[?25l\x1b[H" ++ String.join(List.map(rows, fn r -> "\x1b[2K" ++ r), "\r\n") ++ "\x1b[J\x1b[?25h")
+        u
+    end
+  end
+
+  pfn status(u : Ui) : String do
+    let v = u.view
+    let writing = if v.live do "\x1b[33m● writing\x1b[39m  " else "" end
+    let unread = View.unread_count(v)
+    let unread_s = if unread > 0 do "\x1b[33m${unread} unread\x1b[39m  " else "" end
+    let said = match do
+      v.searching -> "/" ++ v.query
+      v.message != "" -> v.message
+      u.hint != "" -> u.hint
+      _ -> "j k move · L fold · U unread · / search · Enter take · i prompt"
+    end
+    "\x1b[7m " ++ "\x1b[27m " ++ writing ++ unread_s ++ "\x1b[2m" ++ said ++ "\x1b[22m"
+  end
+
+  -- ── Output and log ───────────────────────────────────────────────────
+
+  pfn out(s : String) : Unit do
+    Authority.ignore(IO.write(s))
+  end
+
+  pfn log(u : Ui, s : String) : Unit do
+    if u.log == "" do () else Authority.ignore(File.append(u.log, s)) end
+  end
+
+end

@@ -29,7 +29,7 @@ mod Vi do
       KChar(Int)
     | KEsc | KEnter | KBackspace | KTab
     | KUp | KDown | KLeft | KRight
-    | KCtrlC | KCtrlD
+    | KCtrlC | KCtrlD | KCtrlU
     | KNone
   derive Eq for Key
 
@@ -112,6 +112,7 @@ mod Vi do
       b == 9 -> KTab
       b == 3 -> KCtrlC
       b == 4 -> KCtrlD
+      b == 21 -> KCtrlU
       b < 32 -> KNone
       _ -> KChar(b)
     end

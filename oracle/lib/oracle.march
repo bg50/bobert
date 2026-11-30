@@ -1,20 +1,27 @@
 -- Oracle: write a comment, watch the function arrive.
 --
--- Usage:   oracle [--yes] examples/run_lengths.stub
+-- Usage:   oracle                       the shell (see Shell)
+--          oracle [--yes] name.stub     one run, printed as it goes
 --
 -- A stub is a `doc` comment and a function signature, written by a person,
 -- optionally followed by properties (see Stub). The Oracle works in two
--- phases, streaming the model's thinking (dim) and code (plain) as they are
--- produced:
+-- phases, streaming the model's thinking and code as they are produced:
 --
 --   1. Properties. If the stub has none, the model proposes some before any
 --      code exists. They are typechecked against the signature, then shown
 --      to the person, who accepts them (they are appended to the stub) or
---      declines (the function is then checked by the compiler alone).
---      `--yes` accepts without asking.
+--      declines. If no proposal compiles, the run says so and goes on with
+--      the compiler as the only judge. `--yes` accepts without asking.
 --   2. The function. Every time it is written to disk the after-write hooks
 --      run: the March compiler, then the properties. Whatever they report
 --      goes back to the model until both pass or the rounds run out.
+--
+-- Before anything the model writes is checked, Repair fixes the mistakes
+-- it is known to repeat; the fix shows in the diff and is told to it.
+--
+-- All output goes through Ui, which prints it (line mode) or draws it into
+-- the live, foldable view (screen mode). Each round is a chunk of unread
+-- text; when the run ends, the view takes you to the top of it.
 
 mod Oracle do
   needs IO.Console
@@ -29,12 +36,17 @@ mod Oracle do
   -- What the model's latest reply led to.
   type RoundStep = Accepted | Rejected(String) | Halted
 
+  -- What settling the properties came to.
+  type Settled = Holds(String) | NoProps | Stop
+
   fn main() needs IO.Console, IO.Process, IO.FileRead, IO.FileWrite, IO.Network do
     match System.argv() do
       Ok(Cons(_, args)) ->
         let yes = List.any(args, fn a -> a == "--yes")
         match List.filter(args, fn a -> not(String.starts_with(a, "--"))) do
-          Cons(path, _) -> start(path, yes)
+          Cons(path, _) ->
+            let _ = run(Ui.lines(env_or("ORACLE_SESSION_LOG", "")), path, yes)
+            ()
           Nil -> usage()
         end
       _ -> usage()
@@ -42,26 +54,29 @@ mod Oracle do
   end
 
   fn usage() : Unit do
-    say("usage: oracle [--yes] <file.stub>")
+    Authority.ignore(println("usage: oracle [--yes] <file.stub>   (or no arguments for the shell)"))
   end
 
-  fn start(path : String, yes : Bool) : Unit do
+  doc "Run the Oracle on the stub at `path`, showing everything through `u`."
+  fn run(u : Ui.Ui, path : String, yes : Bool) : Ui.Ui do
     match (read(home_file("primer.md")), read(home_file("properties.md")), read(path)) do
-      (Err(why), _, _) -> say(red("cannot read the primer: " ++ why))
-      (_, Err(why), _) -> say(red("cannot read the properties primer: " ++ why))
-      (_, _, Err(why)) -> say(red("cannot read ${path}: " ++ why))
+      (Err(why), _, _) -> Ui.say(u, View.SBad, "cannot read the primer: " ++ why)
+      (_, Err(why), _) -> Ui.say(u, View.SBad, "cannot read the properties primer: " ++ why)
+      (_, _, Err(why)) -> Ui.say(u, View.SBad, "cannot read ${path}: " ++ why)
       (Ok(primer), Ok(props_primer), Ok(text)) ->
         match Stub.parse(path, text) do
-          Err(why) -> say(red(why))
+          Err(why) -> Ui.say(u, View.SBad, why)
           Ok(s) ->
             let ep = endpoint()
-            say(dim("oracle · ${ep.model} · ${s.out}"))
-            say("")
-            say(Stub.request(s))
-            match settle_properties(s, primer ++ "\n\n" ++ props_primer, yes) do
-              None -> say(red("stopped"))
-              Some(props) -> write_function(s, primer, props)
+            let u1 = Ui.say(u, View.SHead(0), "── oracle · ${ep.model} · ${s.out} " ++ String.repeat("─", 12))
+            let u2 = Ui.say(u1, View.SCode, Stub.request(s))
+            let (u3, settled) = settle_properties(u2, s, primer ++ "\n\n" ++ props_primer, yes)
+            let u4 = match settled do
+              Stop -> Ui.say(u3, View.SBad, "stopped")
+              NoProps -> write_function(u3, s, primer, "")
+              Holds(props) -> write_function(u3, s, primer, props)
             end
+            Ui.finished(u4)
         end
     end
   end
@@ -69,31 +84,31 @@ mod Oracle do
   -- ── Phase 1: properties ──────────────────────────────────────────────
 
   -- The properties the function will be held to: the person's, or ones the
-  -- model proposes and the person accepts. `Some("")` means none.
-  fn settle_properties(s : Stub.Stub, primer : String, yes : Bool) : Option(String) do
+  -- model proposes and the person accepts.
+  fn settle_properties(u : Ui.Ui, s : Stub.Stub, primer : String, yes : Bool) : (Ui.Ui, Settled) do
     if Stub.has_props(s) do
-      say(dim("\nyour properties:"))
-      say(s.props)
-      Some(s.props)
+      let u1 = Ui.say(u, View.SHead(1), "── your properties")
+      (Ui.say(u1, View.SCode, s.props), Holds(s.props))
     else
       let messages = [
         Lm.system(primer),
         Lm.user("This March function does not exist yet. Write properties for it:\n\n" ++ Stub.request(s))
       ]
       let _ = write(s.props_out, "")
-      match converse("properties", messages, 1, props_rounds, fn code -> check_proposal(s, code)) do
-        None -> None
+      let (u1, outcome) = converse(u, "properties", messages, 1, props_rounds, fn (ui, code) -> check_proposal(ui, s, code))
+      match outcome do
+        None ->
+          let u2 = Ui.say(u1, View.SWarn, "no proposed properties compiled; going on with the compiler as the only judge")
+          (u2, NoProps)
         Some(props) ->
-          say(bold("\nproposed properties:\n") ++ props)
-          if yes || confirm("\nHold the function to these? [Y/n] ") do
-            match write_shown(s.path, Stub.with_props(s, props)) do
-              Err(why) -> say(red("cannot add them to ${s.path}: " ++ why))
-              Ok(_) -> say(dim("added to ${s.path}"))
+          let (u2, ok) = if yes do (u1, true) else Ui.confirm(u1, "Hold the function to these properties?") end
+          if ok do
+            match write_shown(u2, s.path, Stub.with_props(s, props)) do
+              (u3, Err(why)) -> (Ui.say(u3, View.SBad, "cannot add them to ${s.path}: " ++ why), Holds(props))
+              (u3, Ok(_)) -> (Ui.say(u3, View.SFaint, "added to ${s.path}"), Holds(props))
             end
-            Some(props)
           else
-            say(dim("declined; the compiler alone will judge the function"))
-            Some("")
+            (Ui.say(u2, View.SFaint, "declined; the compiler alone will judge the function"), NoProps)
           end
       end
     end
@@ -101,29 +116,30 @@ mod Oracle do
 
   -- Proposed properties must be tests, and must compile against the
   -- signature before any code exists.
-  fn check_proposal(s : Stub.Stub, props : String) : RoundStep do
+  fn check_proposal(u : Ui.Ui, s : Stub.Stub, props : String) : (Ui.Ui, RoundStep) do
     if not(String.contains(props, "test \"")) do
-      Rejected("That contains no `test \"...\" do ... end` block.")
+      (u, Rejected("That contains no `test \"...\" do ... end` block."))
     else
       let props_text = Stub.props_module(s, props)
-      match (write(s.out, Stub.placeholder(s)), write_shown(s.props_out, props_text)) do
-        (Err(why), _) -> say_abort("cannot write ${s.out}: " ++ why)
-        (_, Err(why)) -> say_abort("cannot write ${s.props_out}: " ++ why)
-        _ ->
-          match set_lib_path(s.dir) do
-            Err(why) -> say_abort(why)
-            Ok(_) ->
-              match Tools.check(s.props_out) do
-                Err(why) -> say_abort(why)
-                Ok(diags) ->
-                  match Tools.errors(diags) do
-                    Nil ->
-                      say(green("✓ properties compile against the signature"))
-                      Accepted
-                    errs ->
-                      let report = String.join(List.map(errs, fn d -> Tools.render(d)), "\n")
-                      say(yellow("✗ the properties do not compile:\n" ++ Stub.indent(report, "  ")))
-                      Rejected("The March compiler rejected those properties:\n" ++ report)
+      match write(s.out, Stub.placeholder(s)) do
+        Err(why) -> (Ui.say(u, View.SBad, "cannot write ${s.out}: " ++ why), Halted)
+        Ok(_) ->
+          match write_shown(u, s.props_out, props_text) do
+            (u1, Err(why)) -> (Ui.say(u1, View.SBad, "cannot write ${s.props_out}: " ++ why), Halted)
+            (u1, Ok(_)) ->
+              match set_lib_path(s.dir) do
+                Err(why) -> (Ui.say(u1, View.SBad, why), Halted)
+                Ok(_) ->
+                  match Tools.check(s.props_out) do
+                    Err(why) -> (Ui.say(u1, View.SBad, why), Halted)
+                    Ok(diags) ->
+                      match Tools.errors(diags) do
+                        Nil -> (Ui.say(u1, View.SGood, "✓ properties compile against the signature"), Accepted)
+                        errs ->
+                          let report = String.join(List.map(errs, fn d -> Tools.render(d)), "\n")
+                          let u2 = Ui.say(u1, View.SWarn, "✗ the properties do not compile:")
+                          (Ui.say(u2, View.SPlain, Stub.indent(report, "  ")), Rejected("The March compiler rejected those properties:\n" ++ report))
+                      end
                   end
               end
           end
@@ -133,7 +149,7 @@ mod Oracle do
 
   -- ── Phase 2: the function ────────────────────────────────────────────
 
-  fn write_function(s : Stub.Stub, primer : String, props : String) : Unit do
+  fn write_function(u : Ui.Ui, s : Stub.Stub, primer : String, props : String) : Ui.Ui do
     let with_props = if props == "" do
       ""
     else
@@ -149,32 +165,50 @@ mod Oracle do
       dir: s.dir
     }
     let _ = write(s.out, Stub.placeholder(s))
-    match props do
-      "" -> ()
+    let u1 = match props do
+      "" -> u
       _ ->
         match write(s.props_out, Stub.props_module(s, props)) do
-          Err(why) -> say(red("cannot write ${s.props_out}: " ++ why))
-          Ok(_) -> ()
+          Err(why) -> Ui.say(u, View.SBad, "cannot write ${s.props_out}: " ++ why)
+          Ok(_) -> u
         end
     end
-    match converse("function", messages, 1, code_rounds, fn code -> judge_function(s, written, code)) do
-      None -> say(red("\nno accepted version; the last attempt is in ${s.out}"))
-      Some(_) -> say(green("\naccepted: ${s.out}"))
+    match converse(u1, "function", messages, 1, code_rounds, fn (ui, code) -> judge_function(ui, s, written, code)) do
+      (u2, None) -> Ui.say(u2, View.SBad, "no accepted version; the last attempt is in ${s.out}")
+      (u2, Some(_)) -> Ui.say(u2, View.SGood, "accepted: ${s.out}")
     end
   end
 
-  fn judge_function(s : Stub.Stub, w : Hooks.Written, code : String) : RoundStep do
-    match write_shown(s.out, Stub.assemble(s, code)) do
-      Err(why) -> say_abort("cannot write ${s.out}: " ++ why)
-      Ok(_) ->
+  fn judge_function(u : Ui.Ui, s : Stub.Stub, w : Hooks.Written, code : String) : (Ui.Ui, RoundStep) do
+    match write_shown(u, s.out, Stub.assemble(s, code)) do
+      (u1, Err(why)) -> (Ui.say(u1, View.SBad, "cannot write ${s.out}: " ++ why), Halted)
+      (u1, Ok(_)) ->
+        let u2 = Ui.say(u1, View.SFaint, "checking: march --check, then the properties")
         let verdicts = Hooks.run_after_write(w)
-        show_verdicts(verdicts)
+        let u3 = show_verdicts(u2, verdicts)
         match List.reverse(verdicts) do
-          Nil -> Accepted
-          Cons((_, Hooks.Pass(_)), _) -> Accepted
-          Cons((_, Hooks.Halt(_)), _) -> Halted
-          Cons((name, Hooks.Revise(feedback)), _) -> Rejected("The `${name}` check rejected that:\n" ++ feedback)
+          Nil -> (u3, Accepted)
+          Cons((_, Hooks.Pass(_)), _) -> (u3, Accepted)
+          Cons((_, Hooks.Halt(_)), _) -> (u3, Halted)
+          Cons((name, Hooks.Revise(feedback)), _) -> (u3, Rejected("The `${name}` check rejected that:\n" ++ feedback))
         end
+    end
+  end
+
+  fn show_verdicts(u : Ui.Ui, verdicts : List((String, Hooks.HookVerdict))) : Ui.Ui do
+    List.fold_left(verdicts, u, fn (ui, pair) -> do
+      let (name, v) = pair
+      show_verdict(ui, name, v)
+    end)
+  end
+
+  fn show_verdict(u : Ui.Ui, name : String, v : Hooks.HookVerdict) : Ui.Ui do
+    match v do
+      Hooks.Pass(note) -> Ui.say(u, View.SGood, "✓ ${name}: ${note}")
+      Hooks.Halt(why) -> Ui.say(u, View.SBad, "■ ${name}: ${why}")
+      Hooks.Revise(feedback) ->
+        let headed = Ui.say(u, View.SWarn, "✗ ${name}:")
+        Ui.say(headed, View.SPlain, Stub.indent(feedback, "  "))
     end
   end
 
@@ -185,113 +219,124 @@ mod Oracle do
   what was there before: the placeholder in round one, the previous attempt
   after that. A new file shows every line as added.
   """
-  fn write_shown(path : String, text : String) : Result(Unit, String) do
+  fn write_shown(u : Ui.Ui, path : String, text : String) : (Ui.Ui, Result(Unit, String)) do
     let old = match read(path) do
       Ok(t) -> t
       Err(_) -> ""
     end
     match write(path, text) do
-      Err(why) -> Err(why)
-      Ok(_) ->
-        show_change(path, old, text)
-        Ok(())
+      Err(why) -> (u, Err(why))
+      Ok(_) -> (show_change(u, path, old, text), Ok(()))
     end
   end
 
-  fn show_change(path : String, old : String, new : String) : Unit do
+  fn show_change(u : Ui.Ui, path : String, old : String, new : String) : Ui.Ui do
     let edits = Diff.lines(old, new)
     let (plus, minus) = Diff.counts(edits)
     let what = if old == "" do "new file" else "+${plus} −${minus}" end
-    say(bold("\n── ${path} ") ++ dim("(${what}) " ++ String.repeat("─", 24)))
+    let u1 = Ui.say(u, View.SHead(2), "── ${path} (${what}) " ++ String.repeat("─", 24))
     if plus == 0 && minus == 0 do
-      say(dim("     no changes"))
+      Ui.say(u1, View.SFaint, "     no changes")
     else
-      List.each(Diff.hunks(edits, 3), fn piece -> say(piece_lines(piece)))
+      List.fold_left(Diff.hunks(edits, 3), u1, fn (ui, piece) -> show_piece(ui, piece))
     end
   end
 
-  fn piece_lines(piece : Diff.DiffPiece) : String do
+  fn show_piece(u : Ui.Ui, piece : Diff.DiffPiece) : Ui.Ui do
     match piece do
-      Diff.Folded(n) -> dim("     ⋯ ${n} unchanged line" ++ (if n == 1 do "" else "s" end))
-      Diff.Lines(edits) -> String.join(List.map(edits, fn e -> edit_line(e)), "\n")
+      Diff.Folded(n) -> Ui.say(u, View.SFaint, "     ⋯ ${n} unchanged line" ++ (if n == 1 do "" else "s" end))
+      Diff.Lines(edits) -> List.fold_left(edits, u, fn (ui, e) -> show_edit(ui, e))
     end
   end
 
-  -- Added lines sit on green and removed lines on red, both still
-  -- highlighted; the highlighter never resets the background.
-  fn edit_line(e : Diff.Edit) : String do
+  fn show_edit(u : Ui.Ui, e : Diff.Edit) : Ui.Ui do
     match e do
-      Diff.Same(n, l) -> dim(gutter(n) ++ "   │ ") ++ Highlight.line(l)
-      Diff.Added(n, l) -> "\x1b[48;5;22m" ++ gutter(n) ++ " \x1b[32m+\x1b[39m │ " ++ Highlight.line(l) ++ "\x1b[K\x1b[0m"
-      Diff.Removed(l) -> "\x1b[48;5;52m" ++ "    " ++ " \x1b[31m-\x1b[39m │ " ++ Highlight.line(l) ++ "\x1b[K\x1b[0m"
+      Diff.Same(n, l) -> Ui.say(u, View.SSame(n), l)
+      Diff.Added(n, l) -> Ui.say(u, View.SAdded(n), l)
+      Diff.Removed(l) -> Ui.say(u, View.SRemoved, l)
     end
-  end
-
-  fn gutter(n : Int) : String do
-    String.pad_left(String.from_int(n), 4, " ")
   end
 
   -- What the model is asked, apart from the primer (whose path is shown).
-  fn show_request(messages : List(Lm.Message)) : Unit do
-    let asked = List.filter(messages, fn m -> match m.role do
+  fn show_request(u : Ui.Ui, messages : List(Lm.Message)) : Ui.Ui do
+    let asked = List.filter(messages, fn m -> is_user(m))
+    let u1 = Ui.say(u, View.SHead(1), "── asked the model " ++ String.repeat("─", 41))
+    let u2 = Ui.say(u1, View.SFaint, "(with ${home_file("primer.md")} as the system prompt)")
+    List.fold_left(asked, u2, fn (ui, m) -> Ui.say(ui, View.SPlain, m.content))
+  end
+
+  fn is_user(m : Lm.Message) : Bool do
+    match m.role do
       Lm.User -> true
       _ -> false
-    end)
-    say(bold("\n── asked the model " ++ String.repeat("─", 41)))
-    say(dim("(with ${home_file("primer.md")} as the system prompt)"))
-    List.each(asked, fn m -> say(m.content))
-  end
-
-  fn show_verdicts(verdicts : List((String, Hooks.HookVerdict))) : Unit do
-    List.each(verdicts, fn pair -> match pair do
-      (name, v) -> say(verdict_line(name, v))
-    end)
-  end
-
-  fn verdict_line(name : String, v : Hooks.HookVerdict) : String do
-    match v do
-      Hooks.Pass(note) -> green("✓ ${name}: ${note}")
-      Hooks.Revise(feedback) -> yellow("✗ ${name}:\n" ++ Stub.indent(feedback, "  "))
-      Hooks.Halt(why) -> red("■ ${name}: ${why}")
     end
   end
 
   -- ── The conversation ─────────────────────────────────────────────────
 
   doc """
-  Ask, stream the reply, and hand the code in it to `handle`. Retry with
-  the feedback `handle` gives until it accepts, aborts, or `limit` rounds
-  have passed. Returns the accepted code.
+  Ask, stream the reply, repair it, and hand the code to `handle`. Retry
+  with the feedback `handle` gives until it accepts, stops, or `limit`
+  rounds have passed. Returns the accepted code. Each round is one unread
+  chunk in the view.
   """
-  fn converse(title : String, messages : List(Lm.Message), round : Int, limit : Int, handle : String -> RoundStep) : Option(String) do
+  fn converse(u : Ui.Ui, title : String, messages : List(Lm.Message), round : Int, limit : Int, handle : Ui.Ui -> String -> (Ui.Ui, RoundStep)) : (Ui.Ui, Option(String)) do
     if round > limit do
-      say(red("\nno accepted ${title} after ${limit} rounds"))
-      None
+      (Ui.say(u, View.SBad, "no accepted ${title} after ${limit} rounds"), None)
     else
-      if round == 1 do show_request(messages) else () end
-      say(dim("\n── ${title} · round ${round} " ++ String.repeat("─", 36)))
+      let asked = if round == 1 do show_request(u, messages) else u end
+      let u0 = Ui.begin_chunk(asked)
+      let u1 = Ui.say(u0, View.SHead(1), "── ${title} · round ${round} " ++ String.repeat("─", 36))
       let t0 = System.monotonic_time()
-      match Lm.ask(endpoint(), messages, fn p -> draw(p)) do
-        Err(why) ->
-          say(red("\n" ++ why))
-          None
+      let (result, st) = Lm.ask_live(endpoint(), messages, (Ui.set_live(u1, true), false), fn (s, p) -> on_piece(s, p), fn s -> on_tick(s))
+      let (u2, _) = st
+      let u3 = Ui.set_live(u2, false)
+      match result do
+        Err(why) -> (Ui.say(u3, View.SBad, why), None)
         Ok(reply) ->
           let secs = (System.monotonic_time() - t0) / 1000
-          say(reset() ++ dim("\n\n${reply.tokens} tokens (${reply.reasoning_tokens} thinking) in ${secs}s · ${reply.finish}"))
-          let code = extract(reply.answer)
-          let step = if code == "" do Rejected("Your reply contained no March code.") else handle(code) end
+          let u4 = Ui.say(u3, View.SFaint, "${reply.tokens} tokens (${reply.reasoning_tokens} thinking) in ${secs}s · ${reply.finish}")
+          let (code, repairs) = Repair.apply(extract(reply.answer))
+          let u5 = List.fold_left(repairs, u4, fn (ui, r) -> Ui.say(ui, View.SWarn, "repaired, " ++ r))
+          let (u6, step) = if String.trim(code) == "" do (u5, Rejected("Your reply contained no March code.")) else handle(u5, code) end
           match step do
-            Accepted -> Some(code)
-            Halted -> None
+            Accepted -> (u6, Some(code))
+            Halted -> (u6, None)
             Rejected(feedback) ->
-              let message = feedback ++ "\n\nReply with the corrected code only."
-              say(bold("\n── sent back to the model " ++ String.repeat("─", 34)))
-              say(message)
+              let message = repair_note(repairs) ++ feedback ++ "\n\nReply with the corrected code only."
+              let u7 = Ui.say(u6, View.SHead(2), "── sent back to the model " ++ String.repeat("─", 34))
+              let u8 = Ui.say(u7, View.SPlain, message)
               let next = List.append(messages, [Lm.assistant(reply.answer), Lm.user(message)])
-              converse(title, next, round + 1, limit, handle)
+              converse(u8, title, next, round + 1, limit, handle)
           end
       end
     end
+  end
+
+  fn repair_note(repairs : List(String)) : String do
+    match repairs do
+      Nil -> ""
+      _ -> "Before checking, these repairs were made to your code:\n" ++ String.join(repairs, "\n") ++ "\n\n"
+    end
+  end
+
+  -- Each piece as it arrives: thinking under a "thinking" heading, the
+  -- answer under an "answer" heading, highlighted as code.
+  fn on_piece(st : (Ui.Ui, Bool), p : Lm.StreamPiece) : (Ui.Ui, Bool) do
+    let (u, thinking_shown) = st
+    match p do
+      Lm.Thinking(t) ->
+        let headed = if thinking_shown do u else Ui.say(u, View.SHead(2), "thinking") end
+        (Ui.stream(headed, View.SFaint, t), true)
+      Lm.StartAnswer -> (Ui.say(u, View.SHead(2), "answer"), thinking_shown)
+      Lm.Answer(text) -> (Ui.stream(u, View.SCode, text), thinking_shown)
+    end
+  end
+
+  fn on_tick(st : (Ui.Ui, Bool)) : ((Ui.Ui, Bool), Bool) do
+    let (u, shown) = st
+    let (u2, cancel) = Ui.poll(u)
+    ((u2, shown), cancel)
   end
 
   doc "The code in a reply: the first fenced block if there is one, else the whole reply."
@@ -310,41 +355,6 @@ mod Oracle do
         end
     end
   end
-
-  -- ── The terminal ─────────────────────────────────────────────────────
-
-  fn draw(p : Lm.StreamPiece) : Unit do
-    let out = match p do
-      Lm.Thinking(t) -> "\x1b[2m" ++ t
-      Lm.StartAnswer -> reset() ++ "\n\n"
-      Lm.Answer(s) -> s
-    end
-    Authority.ignore(IO.write(out))
-  end
-
-  fn confirm(question : String) : Bool do
-    Authority.ignore(IO.write(question))
-    match IO.read_line() do
-      Ok(answer) -> not(String.starts_with(String.to_lowercase(String.trim(answer)), "n"))
-      Err(_) -> false
-    end
-  end
-
-  fn say(s : String) : Unit do
-    Authority.ignore(println(s))
-  end
-
-  fn say_abort(why : String) : RoundStep do
-    say(red(why))
-    Halted
-  end
-
-  fn reset() : String do "\x1b[0m" end
-  fn dim(s : String) : String do "\x1b[2m" ++ s ++ "\x1b[0m" end
-  fn bold(s : String) : String do "\x1b[1m" ++ s ++ "\x1b[0m" end
-  fn red(s : String) : String do "\x1b[31m" ++ s ++ "\x1b[0m" end
-  fn green(s : String) : String do "\x1b[32m" ++ s ++ "\x1b[0m" end
-  fn yellow(s : String) : String do "\x1b[33m" ++ s ++ "\x1b[0m" end
 
   -- ── Files and environment ────────────────────────────────────────────
 

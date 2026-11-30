@@ -25,6 +25,13 @@ const props = [
   '  assert (total([]) == 0)',
   'end',
   '',
+  'test "no total of non-negative numbers is negative" do',
+  '  Check.all(Gen.list(Gen.int(0, 9)), fn xs ->',
+  '    let t = total(xs)',
+  '    t >= 0',
+  '  end)',
+  'end',
+  '',
   'test "totals add over appending" do',
   '  Check.all(Gen.tuple2(Gen.list(Gen.int(0, 9)), Gen.list(Gen.int(0, 9))), fn pair -> do',
   '    let (a, b) = pair',
@@ -75,6 +82,8 @@ expect "the counterexample reached the model"               "$work/request4.json
 expect "the accepted module is the correct one"             "$work/total.march" "List.fold_left(xs, 0, fn (acc, x) -> acc + x)"
 expect "the accepted module is cap verified"                "$work/total.march" "cap verified"
 expect "the person's doc is kept"                           "$work/total.march" 'doc "The sum of the numbers in xs."'
+expect "a multi-line lambda missing its do was repaired"     "$work/out.log" "repaired, line"
+expect "the repaired properties are the ones kept"           "$work/total.stub" "fn xs -> do"
 
 if [ "$failures" -ne 0 ]; then
   echo "--- Oracle output"

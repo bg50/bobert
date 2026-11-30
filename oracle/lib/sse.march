@@ -1,0 +1,54 @@
+-- Sse: an incremental parser for a `text/event-stream` body.
+--
+-- Bytes arrive from the socket in arbitrary pieces: one read can hold half
+-- an event or several. `feed` takes what is left over from the previous
+-- read plus the new bytes, and returns the `data:` payload of every event
+-- completed so far, together with the unfinished tail to carry forward.
+-- It never touches the network itself, so it is a pure function and can be
+-- tested on plain strings.
+
+mod Sse do
+
+  doc """
+  Add `bytes` to the unparsed `rest` and split off every complete event.
+  Returns the new rest and the completed events' data payloads, in order.
+  An event's payload is its `data:` lines joined with newlines; events with
+  no `data:` line (comments, keep-alives) produce nothing.
+  """
+  fn feed(rest : String, bytes : String) : (String, List(String)) do
+    take_events(rest ++ String.replace_all(bytes, "\r", ""), [])
+  end
+
+  pfn take_events(buf : String, acc : List(String)) : (String, List(String)) do
+    match String.index_of(buf, "\n\n") do
+      None -> (buf, List.reverse(acc))
+      Some(i) ->
+        let event = String.slice(buf, 0, i)
+        let rest = String.slice(buf, i + 2, String.byte_size(buf) - i - 2)
+        match data_of(event) do
+          None -> take_events(rest, acc)
+          Some(payload) -> take_events(rest, Cons(payload, acc))
+        end
+    end
+  end
+
+  -- The joined `data:` lines of one event, if it has any.
+  pfn data_of(event : String) : Option(String) do
+    let lines = List.filter(String.split(event, "\n"), fn l -> String.starts_with(l, "data:"))
+    match lines do
+      Nil -> None
+      _ -> Some(String.join(List.map(lines, fn l -> strip_field(l)), "\n"))
+    end
+  end
+
+  -- "data: x" and "data:x" both carry "x".
+  pfn strip_field(line : String) : String do
+    let value = String.slice(line, 5, String.byte_size(line) - 5)
+    if String.starts_with(value, " ") do
+      String.slice(value, 1, String.byte_size(value) - 1)
+    else
+      value
+    end
+  end
+
+end

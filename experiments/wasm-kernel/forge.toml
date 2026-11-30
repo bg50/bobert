@@ -1,0 +1,8 @@
+[package]
+name = "bobert"
+version = "0.1.0"
+type = "app"
+description = "An operating system written in March that runs in WebAssembly"
+license = "MIT"
+
+[deps]

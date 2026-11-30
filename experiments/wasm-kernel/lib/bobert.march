@@ -1,0 +1,29 @@
+mod Bobert do
+  needs Ffi
+  needs IO.Foreign
+
+  type St = { n : Int }
+
+  extern "boot" : Cap(Ffi) do
+    fn install(st : St, handler : St -> St) : Unit = "hw_install"
+  end
+
+  fn drain(acc : String) : String do
+    let b = Hw.kbd_read()
+    if b < 0 do acc else drain(acc ++ "[${b}]") end
+  end
+
+  fn step(st : St) : St do
+    Hw.con_write("irq ${Hw.irq()} n=${st.n} keys=${drain("")}\n")
+    Hw.con_write("esc:" ++ "\x41\t|" ++ String.slice("abc", 1, 1) ++ "|\n")
+    match String.from_codepoint(233) do
+      Some(s) -> Hw.con_write("cp " ++ s ++ " size ${String.byte_size(s)}\n")
+      None -> Hw.con_write("cp none\n")
+    end
+    { n: st.n + 1 }
+  end
+
+  fn main() do
+    install({ n: 0 }, fn st -> step(st))
+  end
+end

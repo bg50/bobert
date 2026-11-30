@@ -1,0 +1,48 @@
+-- Hw - the hardware abstraction layer.
+--
+-- The only module in the system that can reach outside the WebAssembly
+-- sandbox. Each function is a device port implemented in boot/boot.c and
+-- backed by an import the host machine provides. Everything else in the
+-- kernel is ordinary pure March; userland cannot name this module's
+-- capability at all.
+
+mod Hw do
+  needs Ffi
+  needs IO.Foreign
+
+  -- Interrupt lines, as reported by `irq`.
+  fn irq_boot() : Int do 0 end
+  fn irq_keyboard() : Int do 1 end
+  fn irq_timer() : Int do 2 end
+
+  -- Power actions.
+  fn power_off() : Int do 0 end
+  fn power_reboot() : Int do 1 end
+
+  extern "hw" : Cap(Ffi) do
+    -- Which interrupt line entered the kernel.
+    fn irq() : Int = "hw_irq"
+    -- Ask for a timer interrupt: 0 = at once, n = in n ms, -1 = none.
+    fn set_wake(ms : Int) : Unit = "hw_set_wake"
+
+    -- Console: write bytes to the screen.
+    fn con_write(s : String) : Unit = "hw_con_write"
+    -- Keyboard: next buffered byte, or -1 when the buffer is empty.
+    fn kbd_read() : Int = "hw_kbd_read"
+
+    -- Monotonic milliseconds since power-on, and wall-clock seconds.
+    fn clock_ms() : Int = "hw_clock_ms"
+    fn rtc_secs() : Int = "hw_rtc_secs"
+
+    -- Disk: one persistent image, read and written whole.
+    fn disk_load() : String = "hw_disk_load"
+    fn disk_save(image : String) : Unit = "hw_disk_save"
+
+    fn power(action : Int) : Unit = "hw_power"
+
+    -- Heap bytes live after the last collection; linear memory size.
+    fn mem_live() : Int = "hw_mem_live"
+    fn mem_total() : Int = "hw_mem_total"
+    fn irq_count() : Int = "hw_irq_count"
+  end
+end

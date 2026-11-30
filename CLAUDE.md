@@ -61,6 +61,7 @@ Run the tests:
 cd oracle
 MARCH_LIB_PATH=lib march test/pure_test.march
 MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
+test/view_props.sh    # properties of the diff and the highlighter
 ```
 
 ## March: Toolchain
@@ -109,6 +110,7 @@ MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
 - A lambda containing a `match`, nested inside another `match` arm, can fail
   to parse; move it into its own function.
 - Strings: bind a `let` before interpolating anything like `${f().field}`.
+  `${` inside any string literal interpolates; write `\${` for the text.
   `\x1b` escapes work; `\u{...}` does not.
 - Capability calls return `Result(Result(T, E), CapError)`: handle both layers.
 
@@ -119,6 +121,11 @@ MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
   `refinement_unverified` hint, and wrong code can get through that way.
   Add `cap verified` to a module to make every undecided obligation an
   error. The REPL does not check refinements at all.
+- **Put a bounds guard right beside each `Array.get`.** The checker proves
+  `if i >= 0 && i < Array.length(v) do Array.get(v, i) else d end`, but not
+  a guard in a caller or a length passed in as a parameter. One guarded
+  accessor per module (see `oracle/lib/diff.march`) makes `cap verified`
+  reachable.
 - **Use property-based testing from the start.** `Check.all(gen, fn x -> bool)`
   with `Gen.int`, `Gen.list`, `Gen.tuple2`, ...: 100 runs, failures shrunk to
   a minimal input with a replay seed. Write properties as `test "..." do ...

@@ -1,0 +1,8 @@
+#!/bin/sh
+# oracle <file.stub> - write a doc comment and a signature, watch the Oracle
+# write the function, and keep it only once the March compiler accepts it.
+set -eu
+here="$(cd "$(dirname "$0")" && pwd -P)"
+MARCH="${MARCH:-$(command -v march || echo "$HOME/.march/bin/march")}"
+export MARCH ORACLE_HOME="$here" MARCH_LIB_PATH="$here/lib"
+exec "$MARCH" "$here/lib/oracle.march" --args "$@"

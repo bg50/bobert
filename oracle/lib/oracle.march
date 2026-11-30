@@ -1,0 +1,315 @@
+-- Oracle: write a comment, watch the function arrive.
+--
+-- Usage:   oracle [--yes] examples/run_lengths.stub
+--
+-- A stub is a `doc` comment and a function signature, written by a person,
+-- optionally followed by properties (see Stub). The Oracle works in two
+-- phases, streaming the model's thinking (dim) and code (plain) as they are
+-- produced:
+--
+--   1. Properties. If the stub has none, the model proposes some before any
+--      code exists. They are typechecked against the signature, then shown
+--      to the person, who accepts them (they are appended to the stub) or
+--      declines (the function is then checked by the compiler alone).
+--      `--yes` accepts without asking.
+--   2. The function. Every time it is written to disk the after-write hooks
+--      run: the March compiler, then the properties. Whatever they report
+--      goes back to the model until both pass or the rounds run out.
+
+mod Oracle do
+  needs IO.Console
+  needs IO.Process
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Network
+
+  let code_rounds = 4
+  let props_rounds = 3
+
+  -- What the model's latest reply led to.
+  type Step = Accepted | Rejected(String) | Halted
+
+  fn main() needs IO.Console, IO.Process, IO.FileRead, IO.FileWrite, IO.Network do
+    match System.argv() do
+      Ok(Cons(_, args)) ->
+        let yes = List.any(args, fn a -> a == "--yes")
+        match List.filter(args, fn a -> not(String.starts_with(a, "--"))) do
+          Cons(path, _) -> start(path, yes)
+          Nil -> usage()
+        end
+      _ -> usage()
+    end
+  end
+
+  fn usage() : Unit do
+    say("usage: oracle [--yes] <file.stub>")
+  end
+
+  fn start(path : String, yes : Bool) : Unit do
+    match (read(home_file("primer.md")), read(home_file("properties.md")), read(path)) do
+      (Err(why), _, _) -> say(red("cannot read the primer: " ++ why))
+      (_, Err(why), _) -> say(red("cannot read the properties primer: " ++ why))
+      (_, _, Err(why)) -> say(red("cannot read ${path}: " ++ why))
+      (Ok(primer), Ok(props_primer), Ok(text)) ->
+        match Stub.parse(path, text) do
+          Err(why) -> say(red(why))
+          Ok(s) ->
+            let ep = Lm.local()
+            say(dim("oracle · ${ep.model} · ${s.out}"))
+            say("")
+            say(Stub.request(s))
+            match settle_properties(s, primer ++ "\n\n" ++ props_primer, yes) do
+              None -> say(red("stopped"))
+              Some(props) -> write_function(s, primer, props)
+            end
+        end
+    end
+  end
+
+  -- ── Phase 1: properties ──────────────────────────────────────────────
+
+  -- The properties the function will be held to: the person's, or ones the
+  -- model proposes and the person accepts. `Some("")` means none.
+  fn settle_properties(s : Stub.Stub, primer : String, yes : Bool) : Option(String) do
+    if Stub.has_props(s) do
+      say(dim("\nyour properties:"))
+      say(s.props)
+      Some(s.props)
+    else
+      let messages = [
+        Lm.system(primer),
+        Lm.user("This March function does not exist yet. Write properties for it:\n\n" ++ Stub.request(s))
+      ]
+      match converse("properties", messages, 1, props_rounds, fn code -> check_proposal(s, code)) do
+        None -> None
+        Some(props) ->
+          say(bold("\nproposed properties:\n") ++ props)
+          if yes || confirm("\nHold the function to these? [Y/n] ") do
+            match write(s.path, Stub.with_props(s, props)) do
+              Err(why) -> say(red("cannot add them to ${s.path}: " ++ why))
+              Ok(_) -> say(dim("added to ${s.path}"))
+            end
+            Some(props)
+          else
+            say(dim("declined; the compiler alone will judge the function"))
+            Some("")
+          end
+      end
+    end
+  end
+
+  -- Proposed properties must be tests, and must compile against the
+  -- signature before any code exists.
+  fn check_proposal(s : Stub.Stub, props : String) : Step do
+    if not(String.contains(props, "test \"")) do
+      Rejected("That contains no `test \"...\" do ... end` block.")
+    else
+      match (write(s.out, Stub.placeholder(s)), write(s.props_out, Stub.props_module(s, props))) do
+        (Err(why), _) -> say_abort("cannot write ${s.out}: " ++ why)
+        (_, Err(why)) -> say_abort("cannot write ${s.props_out}: " ++ why)
+        _ ->
+          match set_lib_path(s.dir) do
+            Err(why) -> say_abort(why)
+            Ok(_) ->
+              match Tools.check(s.props_out) do
+                Err(why) -> say_abort(why)
+                Ok(diags) ->
+                  match Tools.errors(diags) do
+                    Nil ->
+                      say(green("✓ properties compile against the signature"))
+                      Accepted
+                    errs ->
+                      let report = String.join(List.map(errs, fn d -> Tools.render(d)), "\n")
+                      say(yellow("✗ the properties do not compile:\n" ++ Stub.indent(report, "  ")))
+                      Rejected("The March compiler rejected those properties:\n" ++ report)
+                  end
+              end
+          end
+      end
+    end
+  end
+
+  -- ── Phase 2: the function ────────────────────────────────────────────
+
+  fn write_function(s : Stub.Stub, primer : String, props : String) : Unit do
+    let with_props = if props == "" do
+      ""
+    else
+      "\n\nIt will be run against these properties, and must pass them:\n\n" ++ props
+    end
+    let messages = [
+      Lm.system(primer),
+      Lm.user("Write this March function:\n\n" ++ Stub.request(s) ++ with_props)
+    ]
+    let written = {
+      module_path: s.out,
+      props_path: if props == "" do None else Some(s.props_out) end,
+      dir: s.dir
+    }
+    match props do
+      "" -> ()
+      _ ->
+        match write(s.props_out, Stub.props_module(s, props)) do
+          Err(why) -> say(red("cannot write ${s.props_out}: " ++ why))
+          Ok(_) -> ()
+        end
+    end
+    match converse("function", messages, 1, code_rounds, fn code -> judge_function(s, written, code)) do
+      None -> say(red("\nno accepted version; the last attempt is in ${s.out}"))
+      Some(_) -> say(green("\naccepted: ${s.out}"))
+    end
+  end
+
+  fn judge_function(s : Stub.Stub, w : Hooks.Written, code : String) : Step do
+    match write(s.out, Stub.assemble(s, code)) do
+      Err(why) -> say_abort("cannot write ${s.out}: " ++ why)
+      Ok(_) ->
+        let verdicts = Hooks.run_after_write(w)
+        show_verdicts(verdicts)
+        match List.reverse(verdicts) do
+          Nil -> Accepted
+          Cons((_, Hooks.Pass(_)), _) -> Accepted
+          Cons((_, Hooks.Halt(_)), _) -> Halted
+          Cons((name, Hooks.Revise(feedback)), _) -> Rejected("The `${name}` check rejected that:\n" ++ feedback)
+        end
+    end
+  end
+
+  fn show_verdicts(verdicts : List((String, Hooks.Verdict))) : Unit do
+    List.each(verdicts, fn pair -> match pair do
+      (name, v) -> say(verdict_line(name, v))
+    end)
+  end
+
+  fn verdict_line(name : String, v : Hooks.Verdict) : String do
+    match v do
+      Hooks.Pass(note) -> green("✓ ${name}: ${note}")
+      Hooks.Revise(feedback) -> yellow("✗ ${name}:\n" ++ Stub.indent(feedback, "  "))
+      Hooks.Halt(why) -> red("■ ${name}: ${why}")
+    end
+  end
+
+  -- ── The conversation ─────────────────────────────────────────────────
+
+  doc """
+  Ask, stream the reply, and hand the code in it to `handle`. Retry with
+  the feedback `handle` gives until it accepts, aborts, or `limit` rounds
+  have passed. Returns the accepted code.
+  """
+  fn converse(title : String, messages : List(Lm.Message), round : Int, limit : Int, handle : String -> Step) : Option(String) do
+    if round > limit do
+      say(red("\nno accepted ${title} after ${limit} rounds"))
+      None
+    else
+      say(dim("\n── ${title} · round ${round} " ++ String.repeat("─", 36)))
+      let t0 = System.monotonic_time()
+      match Lm.ask(Lm.local(), messages, fn p -> draw(p)) do
+        Err(why) ->
+          say(red("\n" ++ why))
+          None
+        Ok(reply) ->
+          let secs = (System.monotonic_time() - t0) / 1000
+          say(reset() ++ dim("\n\n${reply.tokens} tokens (${reply.reasoning_tokens} thinking) in ${secs}s · ${reply.finish}"))
+          let code = extract(reply.answer)
+          let step = if code == "" do Rejected("Your reply contained no March code.") else handle(code) end
+          match step do
+            Accepted -> Some(code)
+            Halted -> None
+            Rejected(feedback) ->
+              let next = List.append(messages, [
+                Lm.assistant(reply.answer),
+                Lm.user(feedback ++ "\n\nReply with the corrected code only.")
+              ])
+              converse(title, next, round + 1, limit, handle)
+          end
+      end
+    end
+  end
+
+  doc "The code in a reply: the first fenced block if there is one, else the whole reply."
+  fn extract(answer : String) : String do
+    match String.index_of(answer, "```") do
+      None -> String.trim(answer)
+      Some(open) ->
+        match String.index_of_from(answer, "\n", open) do
+          None -> ""
+          Some(start) ->
+            let body_end = match String.index_of_from(answer, "```", start) do
+              Some(close) -> close
+              None -> String.byte_size(answer)
+            end
+            String.trim(String.slice(answer, start + 1, body_end - start - 1))
+        end
+    end
+  end
+
+  -- ── The terminal ─────────────────────────────────────────────────────
+
+  fn draw(p : Lm.Piece) : Unit do
+    let out = match p do
+      Lm.Thinking(t) -> "\x1b[2m" ++ t
+      Lm.StartAnswer -> reset() ++ "\n\n"
+      Lm.Answer(s) -> s
+    end
+    Authority.ignore(IO.write(out))
+  end
+
+  fn confirm(question : String) : Bool do
+    Authority.ignore(IO.write(question))
+    match IO.read_line() do
+      Ok(answer) -> not(String.starts_with(String.to_lowercase(String.trim(answer)), "n"))
+      Err(_) -> false
+    end
+  end
+
+  fn say(s : String) : Unit do
+    Authority.ignore(println(s))
+  end
+
+  fn say_abort(why : String) : Step do
+    say(red(why))
+    Halted
+  end
+
+  fn reset() : String do "\x1b[0m" end
+  fn dim(s : String) : String do "\x1b[2m" ++ s ++ "\x1b[0m" end
+  fn bold(s : String) : String do "\x1b[1m" ++ s ++ "\x1b[0m" end
+  fn red(s : String) : String do "\x1b[31m" ++ s ++ "\x1b[0m" end
+  fn green(s : String) : String do "\x1b[32m" ++ s ++ "\x1b[0m" end
+  fn yellow(s : String) : String do "\x1b[33m" ++ s ++ "\x1b[0m" end
+
+  -- ── Files and environment ────────────────────────────────────────────
+
+  doc "A file shipped with the Oracle, in $ORACLE_HOME (set by the launcher)."
+  fn home_file(name : String) : String do
+    match Process.env("ORACLE_HOME") do
+      Ok(Some(dir)) -> dir ++ "/" ++ name
+      _ -> name
+    end
+  end
+
+  -- Child compilers must find the stub's modules beside it.
+  fn set_lib_path(dir : String) : Result(Unit, String) do
+    match Process.set_env("MARCH_LIB_PATH", dir) do
+      Ok(_) -> Ok(())
+      Err(refused) -> Err(Authority.describe(refused))
+    end
+  end
+
+  fn read(path : String) : Result(String, String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Ok(text)
+      Ok(Err(e)) -> Err(to_string(e))
+      Err(refused) -> Err(Authority.describe(refused))
+    end
+  end
+
+  fn write(path : String, text : String) : Result(Unit, String) do
+    match File.write(path, text) do
+      Ok(Ok(_)) -> Ok(())
+      Ok(Err(e)) -> Err(to_string(e))
+      Err(refused) -> Err(Authority.describe(refused))
+    end
+  end
+
+end

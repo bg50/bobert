@@ -1,9 +1,11 @@
 -- Lm: the Oracle's connection to the language model.
 --
 -- Speaks LM Studio's OpenAI-style chat API over a plain socket and streams
--- the reply. Each piece of the reply is handed to `on_piece` the moment it
--- arrives, so the caller can draw it, while this module folds the pieces
--- into the finished `Reply`.
+-- the reply. Each piece of the reply is handed to the caller the moment it
+-- arrives, so it can be drawn, while this module folds the pieces into the
+-- finished `Reply`. The caller's own state (its screen, say) is threaded
+-- through every piece, and between socket reads the caller gets a turn
+-- (`on_tick`) to handle keys, or to cancel the reply.
 --
 -- The request is sent as HTTP/1.0. LM Studio's server (Express on Node)
 -- then sends the event stream unframed and closes the connection at the
@@ -98,34 +100,60 @@ mod Lm do
   end
 
   doc """
-  Send `messages` and stream the reply, calling `on_piece` for every piece
-  of thinking or answer as it arrives. Returns the whole reply once the
-  model stops, or a description of what went wrong.
+  Send `messages` and stream the reply. `on_piece(state, piece)` is called
+  for every piece of thinking or answer as it arrives, and `on_tick(state)`
+  after each read and whenever the model is quiet for 40 ms; returning true
+  from `on_tick` cancels the reply. Returns the whole reply (or what went
+  wrong) together with the final state.
   """
-  fn ask(ep : Endpoint, messages : List(Message), on_piece : Piece -> ()) : Result(Reply, String) do
+  fn ask_live(ep : Endpoint, messages : List(Message), seed : s, on_piece : s -> Piece -> s, on_tick : s -> (s, Bool)) : (Result(Reply, String), s) do
     match Socket.connect(ep.host, ep.port) do
-      Err(refused) -> Err("not permitted to reach the model: " ++ Authority.describe(refused))
-      Ok(Err(e)) -> Err("cannot reach the model at ${ep.host}:${ep.port}: " ++ Socket.error_message(e))
+      Err(refused) -> (Err("not permitted to reach the model: " ++ Authority.describe(refused)), seed)
+      Ok(Err(e)) -> (Err("cannot reach the model at ${ep.host}:${ep.port}: " ++ Socket.error_message(e)), seed)
       Ok(Ok(sock)) ->
         let sent = Socket.write(sock, http_request(ep, request_body(ep.model, messages)))
         let result = match sent do
-          Err(e) -> Err("sending the request failed: " ++ Socket.error_message(e))
-          Ok(_) -> pump(sock, empty_acc(), on_piece)
+          Err(e) -> (Err("sending the request failed: " ++ Socket.error_message(e)), seed)
+          Ok(_) -> pump(sock, empty_acc(), seed, on_piece, on_tick)
         end
         let _ = Socket.close(sock)
         result
     end
   end
 
-  pfn pump(sock : Socket, acc : Acc, on_piece : Piece -> ()) : Result(Reply, String) do
-    match Socket.recv(sock, 16384) do
-      Err(e) -> Err("reading the reply failed: " ++ Socket.error_message(e))
-      Ok("") -> finish(acc)
-      Ok(bytes) ->
-        match absorb(acc, bytes, on_piece) do
-          Err(msg) -> Err(msg)
-          Ok(next) -> pump(sock, next, on_piece)
+  doc "As ask_live, for a caller with no state of its own and nothing to do between reads."
+  fn ask(ep : Endpoint, messages : List(Message), on_piece : Piece -> ()) : Result(Reply, String) do
+    let (result, _) = ask_live(ep, messages, (), fn (u, p) -> do
+      on_piece(p)
+      u
+    end, fn u -> (u, false))
+    result
+  end
+
+  pfn pump(sock : Socket, acc : Acc, u : s, on_piece : s -> Piece -> s, on_tick : s -> (s, Bool)) : (Result(Reply, String), s) do
+    match Socket.recv_timeout(sock, 16384, 40) do
+      Err(e) ->
+        if is_timeout(e) do
+          let (u2, stop) = on_tick(u)
+          if stop do (Err("cancelled"), u2) else pump(sock, acc, u2, on_piece, on_tick) end
+        else
+          (Err("reading the reply failed: " ++ Socket.error_message(e)), u)
         end
+      Ok("") -> (finish(acc), u)
+      Ok(bytes) ->
+        match absorb(acc, bytes, u, on_piece) do
+          Err(msg) -> (Err(msg), u)
+          Ok((next, u2)) ->
+            let (u3, stop) = on_tick(u2)
+            if stop do (Err("cancelled"), u3) else pump(sock, next, u3, on_piece, on_tick) end
+        end
+    end
+  end
+
+  pfn is_timeout(e : SocketError) : Bool do
+    match e do
+      RecvTimeout(_) -> true
+      _ -> false
     end
   end
 
@@ -144,16 +172,19 @@ mod Lm do
     end
   end
 
-  pfn absorb(acc : Acc, bytes : String, on_piece : Piece -> ()) : Result(Acc, String) do
+  pfn absorb(acc : Acc, bytes : String, u : s, on_piece : s -> Piece -> s) : Result((Acc, s), String) do
     match acc.phase do
-      Failure(status, body) -> Ok({ acc with phase: Failure(status, body ++ bytes) })
+      Failure(status, body) -> Ok(({ acc with phase: Failure(status, body ++ bytes) }, u))
       Events(rest) ->
         let (rest2, payloads) = Sse.feed(rest, bytes)
-        Ok(List.fold_left(payloads, { acc with phase: Events(rest2) }, fn (a, p) -> apply_event(a, p, on_piece)))
+        Ok(List.fold_left(payloads, ({ acc with phase: Events(rest2) }, u), fn (au, p) -> do
+          let (a, u1) = au
+          apply_event(a, p, u1, on_piece)
+        end))
       Headers(seen) ->
         let buf = seen ++ bytes
         match String.index_of(buf, "\r\n\r\n") do
-          None -> Ok({ acc with phase: Headers(buf) })
+          None -> Ok(({ acc with phase: Headers(buf) }, u))
           Some(i) ->
             let head = String.slice(buf, 0, i)
             let body = String.slice(buf, i + 4, String.byte_size(buf) - i - 4)
@@ -161,8 +192,8 @@ mod Lm do
             match do
               String.contains(String.to_lowercase(head), "transfer-encoding: chunked") ->
                 Err("the model's server sent a chunked reply, which this reader does not decode")
-              status != 200 -> Ok({ acc with phase: Failure(status, body) })
-              _ -> absorb({ acc with phase: Events("") }, body, on_piece)
+              status != 200 -> Ok(({ acc with phase: Failure(status, body) }, u))
+              _ -> absorb({ acc with phase: Events("") }, body, u, on_piece)
             end
         end
     end
@@ -178,44 +209,41 @@ mod Lm do
 
   -- One server-sent event: a chunk of the reply, the final usage record,
   -- or the closing "[DONE]".
-  pfn apply_event(acc : Acc, payload : String, on_piece : Piece -> ()) : Acc do
+  pfn apply_event(acc : Acc, payload : String, u : s, on_piece : s -> Piece -> s) : (Acc, s) do
     if payload == "[DONE]" do
-      acc
+      (acc, u)
     else
       match Json.parse(payload) do
-        Err(_) -> acc
+        Err(_) -> (acc, u)
         Ok(ev) ->
           let delta = [Json.Key("choices"), Json.Index(0), Json.Key("delta")]
           let thought = first_string(ev, [List.append(delta, [Json.Key("reasoning_content")]), List.append(delta, [Json.Key("reasoning")])])
           let said = first_string(ev, [List.append(delta, [Json.Key("content")])])
-          let acc1 = match thought do
-            Some(t) ->
-              on_piece(Thinking(t))
-              { acc with thinking: Cons(t, acc.thinking) }
-            None -> acc
+          let (acc1, u1) = match thought do
+            Some(t) -> ({ acc with thinking: Cons(t, acc.thinking) }, on_piece(u, Thinking(t)))
+            None -> (acc, u)
           end
-          let acc2 = match said do
-            Some(s) ->
-              match acc1.answer do
-                Nil -> on_piece(StartAnswer)
-                _ -> ()
+          let (acc2, u2) = match said do
+            Some(text) ->
+              let u_start = match acc1.answer do
+                Nil -> on_piece(u1, StartAnswer)
+                _ -> u1
               end
-              on_piece(Answer(s))
-              { acc1 with answer: Cons(s, acc1.answer) }
-            None -> acc1
+              ({ acc1 with answer: Cons(text, acc1.answer) }, on_piece(u_start, Answer(text)))
+            None -> (acc1, u1)
           end
           let acc3 = match first_string(ev, [[Json.Key("choices"), Json.Index(0), Json.Key("finish_reason")]]) do
             Some(f) -> { acc2 with finish: f }
             None -> acc2
           end
           match number_at(ev, [Json.Key("usage"), Json.Key("completion_tokens")]) do
-            None -> acc3
+            None -> (acc3, u2)
             Some(n) ->
               let r = match number_at(ev, [Json.Key("usage"), Json.Key("completion_tokens_details"), Json.Key("reasoning_tokens")]) do
                 Some(k) -> k
                 None -> 0
               end
-              { acc3 with tokens: n, reasoning_tokens: r }
+              ({ acc3 with tokens: n, reasoning_tokens: r }, u2)
           end
       end
     end

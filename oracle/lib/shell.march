@@ -1,0 +1,208 @@
+-- Shell: the prompt. The session above, a vim-style editor below.
+--
+-- Write a `doc` line and an `fn name(...)` signature at the prompt and
+-- submit it (Esc, then Enter): it becomes a stub in this session's
+-- directory and the Oracle runs on it, drawing everything into the session
+-- as it happens. When the machine finishes, you are taken to the top of
+-- what it wrote, to read it.
+--
+-- At the prompt (Vi):  insert and normal mode, motions, operators, undo,
+--   Up/Down for earlier entries, Enter in normal mode to submit, `:` for
+--   commands, `k` on the first line (normal mode) to move up into the
+--   session.
+-- In the session (View):  j k Ctrl-D Ctrl-U gg G, L to fold, U for the next
+--   unread, / n N to search, yy yip p and Enter to take text to the
+--   prompt, i q Esc to go back to it. While the model writes, the same
+--   keys work, and Ctrl-C cancels.
+--
+-- Commands: :q quit · :help · :yes (accept proposed properties without
+-- asking, toggles) · :log (where this session is kept)
+--
+-- Each session lives in ~/.bobert/sessions/<time>/: the stubs, the modules
+-- the Oracle wrote, and session.log, a plain-text record of it all.
+
+mod Shell do
+  needs IO.Console
+  needs IO.Process
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Network
+
+  type Focus = AtPrompt | InView
+
+  type Sh = { ui : Ui.Ui, ed : Vi.Ed, focus : Focus, dir : String, yes : Bool }
+
+  fn main() needs IO.Console, IO.Process, IO.FileRead, IO.FileWrite, IO.Network do
+    let dir = session_dir()
+    let (rows, _) = Term.size()
+    Term.out(Term.alt_screen())
+    Term.raw()
+    let u0 = Ui.screen(rows, dir ++ "/session.log")
+    let u1 = Ui.say(u0, View.SHead(0), "── bobert · the Oracle's shell")
+    let u2 = Ui.say(u1, View.SFaint, help_text())
+    let u3 = Ui.say(u2, View.SFaint, "this session: ${dir}")
+    loop({ ui: u3, ed: Vi.new([]), focus: AtPrompt, dir: dir, yes: false })
+    Term.cooked()
+    Term.out(Term.main_screen())
+  end
+
+  -- Draw, read a key, act on it, until asked to quit.
+  fn loop(sh : Sh) : Unit do
+    let drawn = draw(sh)
+    match handle(drawn, Term.key()) do
+      Some(next) -> loop(next)
+      None -> ()
+    end
+  end
+
+  fn handle(sh : Sh, key : Vi.ViKey) : Option(Sh) do
+    match sh.focus do
+      AtPrompt ->
+        let (ed, outcome) = Vi.step(sh.ed, key)
+        let moved = { sh with ed: ed }
+        match outcome do
+          Vi.Editing -> Some(moved)
+          Vi.QuitRequested -> None
+          Vi.LeaveUp -> Some({ moved with focus: InView, ui: to_view(moved.ui) })
+          Vi.ExCommand(c) -> command(moved, String.trim(c))
+          Vi.Submitted(text) -> Some(submit(moved, text))
+        end
+      InView ->
+        let (v, outcome) = View.step(sh.ui.view, key)
+        let moved = { sh with ui: { sh.ui with view: v } }
+        match outcome do
+          View.VToPrompt -> Some({ moved with focus: AtPrompt })
+          View.VTake(text) -> Some({ moved with focus: AtPrompt, ed: with_text(sh.ed, text) })
+          _ -> Some(moved)
+        end
+    end
+  end
+
+  pfn to_view(u : Ui.Ui) : Ui.Ui do
+    let v = u.view
+    { u with view: View.fit({ v with follow: false, cursor: View.size(v) - 1 }) }
+  end
+
+  -- Text taken from the session becomes the entry, in normal mode, so it
+  -- can be edited or submitted as it is.
+  pfn with_text(ed : Vi.Ed, text : String) : Vi.Ed do
+    let fresh = Vi.new(ed.history)
+    let lines = String.split(text, "\n")
+    let last = List.length(lines) - 1
+    { fresh with lines: lines, row: if last < 0 do 0 else last end, col: 0, mode: Vi.NormalMode }
+  end
+
+  -- ── Entries ──────────────────────────────────────────────────────────
+
+  fn submit(sh : Sh, text : String) : Sh do
+    let u1 = Ui.say(sh.ui, View.SHead(1), "── you")
+    let u2 = Ui.say(u1, View.SCode, text)
+    match Stub.signature_line(text) do
+      None ->
+        let u3 = Ui.say(u2, View.SWarn, "that is not a stub yet: write a `doc \"...\"` line and an `fn name(args) : Type do` signature (:help)")
+        { sh with ui: u3 }
+      Some((_, name)) ->
+        let path = sh.dir ++ "/" ++ name ++ ".stub"
+        match File.write(path, text ++ "\n") do
+          Ok(Ok(_)) ->
+            let running = Ui.set_bottom(u2, ["\x1b[2m  the Oracle is working · j k L read and fold as it writes · Ctrl-C cancels\x1b[22m"], "", true)
+            Term.raw_poll()
+            let finished = Oracle.run(running, path, sh.yes)
+            Term.raw()
+            { sh with ui: finished, focus: InView }
+          _ -> { sh with ui: Ui.say(u2, View.SBad, "cannot write ${path}") }
+        end
+    end
+  end
+
+  fn command(sh : Sh, c : String) : Option(Sh) do
+    match c do
+      "q" -> None
+      "quit" -> None
+      "q!" -> None
+      "help" -> Some({ sh with ui: Ui.say(sh.ui, View.SFaint, help_text()) })
+      "yes" ->
+        let on = not(sh.yes)
+        let said = if on do "proposed properties will be accepted without asking" else "you will be asked about proposed properties" end
+        Some({ sh with yes: on, ui: Ui.say(sh.ui, View.SFaint, said) })
+      "log" -> Some({ sh with ui: Ui.say(sh.ui, View.SFaint, "this session is kept in ${sh.dir}") })
+      _ -> Some({ sh with ui: Ui.say(sh.ui, View.SWarn, "unknown command :${c} (try :help)") })
+    end
+  end
+
+  fn help_text() : String do
+    String.join([
+      "Write a doc line and a signature, then Esc and Enter to send it to the Oracle:",
+      "",
+      "    doc \"Remove repeated numbers, keeping the first of each, in order.\"",
+      "    fn dedupe(xs : List(Int)) : List(Int) do",
+      "",
+      "Below the signature you may add your own `test` properties; otherwise the",
+      "Oracle proposes some for you to accept.",
+      "",
+      "prompt   i a o insert · Esc normal · motions h l w b e 0 $ gg G · dd cw x u ...",
+      "         Up/Down earlier entries · k (normal, first line) up into the session",
+      "session  j k Ctrl-D Ctrl-U gg G · L fold/unfold · U next unread · / n N search",
+      "         yy yip p Enter take text to the prompt · i q Esc back to the prompt",
+      "         while the model writes: the same keys, and Ctrl-C cancels",
+      "commands :q quit · :help · :yes accept properties without asking · :log"
+    ], "\n")
+  end
+
+  -- ── Drawing ──────────────────────────────────────────────────────────
+
+  -- The prompt under the session, and the cursor placed in it (or hidden
+  -- in the view, which marks its own cursor line).
+  fn draw(sh : Sh) : Sh do
+    let ed = sh.ed
+    let entry = List.map(List.zip(List.range(0, List.length(ed.lines)), ed.lines), fn pair -> do
+      let (i, l) = pair
+      let mark = if i == 0 do "\x1b[36m❯\x1b[39m " else "  " end
+      mark ++ Highlight.line(l)
+    end)
+    let bottom = match ed.mode do
+      Vi.CommandMode -> List.append(entry, [":" ++ ed.cmdline])
+      _ -> entry
+    end
+    let hint = match (sh.focus, ed.mode) do
+      (InView, _) -> ""
+      (_, Vi.InsertMode) -> "-- INSERT --  Esc then Enter sends · Esc then k reads the session"
+      (_, Vi.NormalMode) -> "-- NORMAL --  Enter sends · k on the first line reads the session · :help"
+      (_, Vi.CommandMode) -> "-- COMMAND --"
+    end
+    let in_view = match sh.focus do
+      InView -> true
+      AtPrompt -> false
+    end
+    let u = Ui.redraw(Ui.set_bottom(sh.ui, bottom, hint, in_view))
+    let cursor = match (sh.focus, ed.mode) do
+      (InView, _) -> "\x1b[?25l"
+      (_, Vi.CommandMode) -> place(u.rows, 1 + String.byte_size(ed.cmdline)) ++ Term.cursor_bar()
+      (_, Vi.InsertMode) -> place(u.rows - List.length(bottom) + 1 + ed.row, 2 + ed.col) ++ Term.cursor_bar()
+      _ -> place(u.rows - List.length(bottom) + 1 + ed.row, 2 + ed.col) ++ Term.cursor_block()
+    end
+    Term.out(cursor)
+    { sh with ui: u }
+  end
+
+  pfn place(row : Int, col : Int) : String do
+    "\x1b[${row};${col + 1}H\x1b[?25h"
+  end
+
+  -- ── The session's home ───────────────────────────────────────────────
+
+  fn session_dir() : String do
+    let home = match Process.env("HOME") do
+      Ok(Some(h)) -> h
+      _ -> "."
+    end
+    let stamp = match Process.run("date", ["+%Y-%m-%d-%H%M%S"]) do
+      Ok(Ok(r)) -> String.trim(Process.stdout(r))
+      _ -> "session"
+    end
+    let dir = home ++ "/.bobert/sessions/" ++ stamp
+    let _ = Process.run("mkdir", ["-p", dir])
+    dir
+  end
+
+end

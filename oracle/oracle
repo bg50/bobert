@@ -1,8 +1,16 @@
 #!/bin/sh
-# oracle <file.stub> - write a doc comment and a signature, watch the Oracle
-# write the function, and keep it only once the March compiler accepts it.
+# oracle               the shell: a vim-style prompt over the live session
+# oracle [--yes] f.stub  one run on a stub, printed as it goes
 set -eu
 here="$(cd "$(dirname "$0")" && pwd -P)"
 MARCH="${MARCH:-$(command -v march || echo "$HOME/.march/bin/march")}"
 export MARCH ORACLE_HOME="$here" MARCH_LIB_PATH="$here/lib"
-exec "$MARCH" "$here/lib/oracle.march" --args "$@"
+
+if [ "$#" -eq 0 ]; then
+  # Whatever happens to the shell, give the terminal back as it was.
+  restore() { stty sane </dev/tty 2>/dev/null; printf '\033[?7h\033[?1049l\033[?25h\033[0 q'; }
+  trap restore EXIT INT TERM
+  "$MARCH" "$here/lib/shell.march"
+else
+  exec "$MARCH" "$here/lib/oracle.march" --args "$@"
+fi

@@ -73,8 +73,12 @@ test/view_props.sh    # properties of the diff and the highlighter
 - Sibling modules resolve through `MARCH_LIB_PATH=dir`: module `RunLengths`
   is found in `dir/run_lengths.march`. `import RunLengths` brings its names
   into scope unqualified.
-- `march --check-json` prints one JSON diagnostic per line and **exits 0 even
-  when there are errors**: judge by each diagnostic's `severity`.
+- `march --check-json` prints one JSON diagnostic per line. Its exit code is
+  unreliable (1 for a parse error, **0 for a type error**): judge by each
+  diagnostic's `severity`.
+- **`Process.run` does not capture stderr** in 0.8.0, despite its docs: the
+  child's stderr goes to the terminal. Run through
+  `sh -c 'exec "$0" "$@" 2>&1'` to capture it (see `Tools.run_merged`).
 - wasm targets need a clang with a wasm backend: wasi-sdk 34 is unpacked at
   `~/.local/share/wasi-sdk-34.0-arm64-macos` (set `WASI_SDK_PATH`). March
   0.8.0's freestanding wasm runtime is missing symbols and has no-op stubs

@@ -4,10 +4,12 @@
 -- and return what it said, as data. The compiler's structured diagnostics
 -- (`march --check-json`, one JSON object per line) are what the Oracle reads
 -- to repair its own code, so they are kept whole: message, position, the
--- labelled spans and the notes.
+-- labelled spans and the notes, plus the offending source line and the
+-- compiler's own suggested fix, which a bare "line 30, col 81" lacks.
 
 mod Tools do
   needs IO.Process
+  needs IO.FileRead
 
   type Severity = Error | Warning | Info
 
@@ -20,7 +22,9 @@ mod Tools do
     col : Int,
     message : String,
     labels : List(Span),
-    notes : List(String)
+    notes : List(String),
+    excerpt : String,
+    fix : String
   }
 
   doc "Where the March compiler lives: $MARCH, else the standard install under $HOME."
@@ -46,7 +50,11 @@ mod Tools do
       Ok(Err(msg)) -> Err("could not run the compiler: " ++ msg)
       Ok(Ok(result)) ->
         let lines = List.filter(String.split(Process.stdout(result), "\n"), fn l -> String.starts_with(l, "{"))
-        let diags = List.filter_map(lines, fn l -> decode(l))
+        let source = match File.read(path) do
+          Ok(Ok(text)) -> String.split(text, "\n")
+          _ -> []
+        end
+        let diags = List.filter_map(lines, fn l -> decode(l, source))
         -- A crash or a refusal before checking leaves no JSON, only stderr.
         match (diags, Process.exit_code(result)) do
           (Nil, code) when code != 0 -> Err("the compiler exited with ${code}: " ++ String.trim(Process.stderr(result)))
@@ -122,16 +130,23 @@ mod Tools do
   fn render(d : Diagnostic) : String do
     let spans = List.map(d.labels, fn s -> "\n    at line ${s.line}, col ${s.col}: ${s.message}")
     let notes = List.map(d.notes, fn n -> "\n    note: ${n}")
-    "line ${d.line}, col ${d.col} [${d.code}]: ${d.message}" ++ String.join(spans, "") ++ String.join(notes, "")
+    let excerpt = if d.excerpt == "" do "" else "\n" ++ d.excerpt end
+    let fix = if d.fix == "" do "" else "\n    suggested fix: " ++ d.fix end
+    "line ${d.line}, col ${d.col} [${d.code}]: ${d.message}" ++ excerpt ++ String.join(spans, "") ++ String.join(notes, "") ++ fix
   end
 
   -- ── Decoding --check-json ────────────────────────────────────────────
 
-  pfn decode(line : String) : Option(Diagnostic) do
+  pfn decode(line : String, source : List(String)) : Option(Diagnostic) do
     match Json.parse(line) do
       Err(_) -> None
       Ok(j) ->
         Some({
+          excerpt: excerpt_of(source, num(j, "start_line"), num(j, "start_col"), num(j, "end_line"), num(j, "end_col")),
+          fix: match Json.get(j, "fix") do
+            Some(f) -> fix_of(f)
+            None -> ""
+          end,
           severity: severity_of(str(j, "severity")),
           code: str(j, "code"),
           line: num(j, "start_line"),
@@ -143,6 +158,31 @@ mod Tools do
             _ -> None
           end)
         })
+    end
+  end
+
+  -- The source line a diagnostic points at, with a caret under the span:
+  --      30 |     Check.all(..., fn xs -> f(xs) == xs end)
+  --         |                                         ^^^
+  pfn excerpt_of(source : List(String), line : Int, col : Int, end_line : Int, end_col : Int) : String do
+    match List.drop(source, line - 1) do
+      Cons(text, _) when line > 0 ->
+        let width = if end_line == line && end_col > col do end_col - col else 1 end
+        let num_s = String.from_int(line)
+        let pad = String.repeat(" ", String.byte_size(num_s))
+        "    ${num_s} | ${text}\n    ${pad} | " ++ String.repeat(" ", col) ++ String.repeat("^", width)
+      _ -> ""
+    end
+  end
+
+  -- The compiler's suggested edit, in words.
+  pfn fix_of(f : Json.JsonValue) : String do
+    match str(f, "kind") do
+      "replace" ->
+        "replace line ${num(f, "start_line")}, cols ${num(f, "start_col")}-${num(f, "end_col")} with `${str(f, "text")}`"
+      "insert" -> "insert after line ${num(f, "after_line")}: `${str(f, "text")}`"
+      "" -> ""
+      kind -> kind ++ ": `" ++ str(f, "text") ++ "`"
     end
   end
 

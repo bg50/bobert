@@ -1,0 +1,127 @@
+-- Term: the raw terminal under the shell.
+--
+-- Raw mode is set with `stty` on /dev/tty, with a read timeout of 100 ms
+-- (`min 0 time 1`): a read with nothing typed returns -1 rather than
+-- blocking. That is how a lone Esc is told apart from the start of an arrow
+-- key, whose bytes arrive together: after an escape byte, a quiet read
+-- means the Esc key.
+
+mod Term do
+  needs IO.Console
+  needs IO.Process
+
+  pfn sh(cmd : String) : String do
+    match Process.run("sh", ["-c", cmd]) do
+      Ok(Ok(r)) -> String.trim(Process.stdout(r))
+      _ -> ""
+    end
+  end
+
+  doc "Keys arrive one at a time, unechoed; reads time out after 100 ms."
+  fn raw() : Unit do
+    let _ = sh("stty raw -echo min 0 time 1 < /dev/tty")
+    ()
+  end
+
+  doc "As raw, but reads return at once: for polling keys while the model streams."
+  fn raw_poll() : Unit do
+    let _ = sh("stty raw -echo min 0 time 0 < /dev/tty")
+    ()
+  end
+
+  doc "The next key if one has been typed, without waiting (after raw_poll)."
+  fn poll_key() : Option(Vi.Key) do
+    let b = byte()
+    match do
+      b < 0 -> None
+      b == 27 ->
+        let b2 = byte()
+        match do
+          b2 < 0 -> Some(Vi.KEsc)
+          b2 == 91 ->
+            match Vi.decode([27, 91, byte()]) do
+              (Cons(k, _), _) -> Some(k)
+              _ -> None
+            end
+          _ -> Some(Vi.KEsc)
+        end
+      _ ->
+        match Vi.decode([b]) do
+          (Cons(k, _), _) -> Some(k)
+          _ -> None
+        end
+    end
+  end
+
+  doc "Back to the line-at-a-time terminal the Oracle's run expects."
+  fn cooked() : Unit do
+    let _ = sh("stty sane < /dev/tty")
+    ()
+  end
+
+  doc "The terminal's (rows, columns); 24 by 80 when it does not say."
+  fn size() : (Int, Int) do
+    match String.split(sh("stty size < /dev/tty"), " ") do
+      Cons(r, Cons(c, _)) ->
+        match (String.to_int(r), String.to_int(c)) do
+          (Ok(rows), Ok(cols)) when rows > 0 && cols > 0 -> (rows, cols)
+          _ -> (24, 80)
+        end
+      _ -> (24, 80)
+    end
+  end
+
+  doc "Write without a newline."
+  fn out(s : String) : Unit do
+    Authority.ignore(IO.write(s))
+  end
+
+  pfn byte() : Int do
+    match IO.read_byte() do
+      Ok(b) -> b
+      Err(_) -> -1
+    end
+  end
+
+  doc "Wait for the next key."
+  fn key() : Vi.Key do
+    let b = byte()
+    match do
+      b < 0 -> key()
+      b == 27 -> after_escape()
+      _ ->
+        match Vi.decode([b]) do
+          (Cons(k, _), _) -> k
+          _ -> Vi.KNone
+        end
+    end
+  end
+
+  pfn after_escape() : Vi.Key do
+    let b = byte()
+    match do
+      b < 0 -> Vi.KEsc
+      b == 91 ->
+        match Vi.decode([27, 91, byte()]) do
+          (Cons(k, _), _) -> k
+          _ -> Vi.KNone
+        end
+      -- Esc followed at once by another key: treat as Esc (the other key
+      -- is dropped, which only happens when typing very fast)
+      _ -> Vi.KEsc
+    end
+  end
+
+  -- ── Screen control ───────────────────────────────────────────────────
+
+  fn alt_screen() : String do "\x1b[?1049h\x1b[?7l" end
+  fn main_screen() : String do "\x1b[?7h\x1b[?1049l" end
+  fn home() : String do "\x1b[H" end
+  fn clear_below() : String do "\x1b[J" end
+  fn clear_line() : String do "\x1b[2K" end
+  fn up(n : Int) : String do if n > 0 do "\x1b[${n}A" else "" end end
+  fn column(c : Int) : String do "\x1b[${c + 1}G" end
+  fn cursor_block() : String do "\x1b[2 q" end
+  fn cursor_bar() : String do "\x1b[6 q" end
+
+end

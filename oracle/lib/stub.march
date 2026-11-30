@@ -1,0 +1,217 @@
+-- Stub: what a person writes, and the files made from it.
+--
+-- A stub is plain March, in this order:
+--
+--     doc "What the function is for, in the person's words."
+--     fn name(params) : Result do
+--
+--     -- optional: helpers and properties, as ordinary March
+--     test "a property" do
+--       Check.all(Gen.list(Gen.int(0, 9)), fn xs -> ...)
+--     end
+--
+-- From examples/run_lengths.stub the Oracle writes two modules beside it:
+--   examples/run_lengths.march        mod RunLengths: the function (pure,
+--                                     `cap verified`, the person's doc kept)
+--   examples/run_lengths_props.march  mod RunLengthsProps: the properties,
+--                                     importing RunLengths
+
+mod Stub do
+
+  type Stub = {
+    path : String,
+    text : String,
+    name : String,
+    doc_part : String,
+    signature : String,
+    props : String,
+    module : String,
+    out : String,
+    props_out : String,
+    dir : String
+  }
+
+  doc "Read a stub's parts. Fails if it has no `fn name(` signature."
+  fn parse(path : String, text : String) : Result(Stub, String) do
+    let lines = String.split(String.trim_end(text), "\n")
+    match signature_line(text) do
+      None -> Err("${path} has no `fn name(` signature")
+      Some((i, name)) ->
+        let module = module_name(path)
+        Ok({
+          path: path,
+          text: String.trim_end(text),
+          name: name,
+          doc_part: dedent(String.join(List.take(lines, i), "\n")),
+          signature: String.trim(nth_or(lines, i, "")),
+          props: String.trim(String.join(List.drop(lines, i + 1), "\n")),
+          module: module,
+          out: with_suffix(path, ".march"),
+          props_out: with_suffix(path, "_props.march"),
+          dir: dir_of(path)
+        })
+    end
+  end
+
+  doc "The doc and signature: the request, as the person wrote it."
+  fn request(s : Stub) : String do
+    if s.doc_part == "" do s.signature else s.doc_part ++ "\n" ++ s.signature end
+  end
+
+  doc "True when the person wrote their own properties."
+  fn has_props(s : Stub) : Bool do s.props != "" end
+
+  -- ── Modules ──────────────────────────────────────────────────────────
+
+  doc """
+  The function's module. The person's doc goes directly above the requested
+  function, after any helpers the model wrote; a doc line the model wrote
+  anyway is dropped, because the comment is the person's. The module is
+  `cap verified`: every refinement must be proved, not just not refuted.
+  """
+  fn assemble(s : Stub, code : String) : String do
+    let lines = String.split(dedent(code), "\n")
+    let text = match fn_named(lines, s.name, 0) do
+      -- The model wrote only a body: put it under the person's signature.
+      None -> request(s) ++ "\n" ++ dedent(code)
+      Some(i) ->
+        let helpers = List.reverse(drop_trailing_docs(List.reverse(List.take(lines, i))))
+        let gap = match helpers do
+          Nil -> []
+          _ -> [""]
+        end
+        String.join(List.append(List.append(helpers, gap), Cons(s.doc_part, List.drop(lines, i))), "\n")
+    end
+    wrap(s.module, "cap verified", text)
+  end
+
+  doc "The function's module before any code exists, so properties can be checked against its signature."
+  fn placeholder(s : Stub) : String do
+    wrap(s.module, "cap verified", request(s) ++ "\n  todo(\"the Oracle has not written this yet\")\nend")
+  end
+
+  doc "The properties' module: it may use the clock and process environment that Check needs, and the function's module may not."
+  fn props_module(s : Stub, props : String) : String do
+    wrap(s.module ++ "Props", "needs IO.Clock\n  needs IO.Process\n  import ${s.module}", dedent(props))
+  end
+
+  doc "The stub with accepted properties appended, so they become the person's."
+  fn with_props(s : Stub, props : String) : String do
+    s.text ++ "\n\n" ++ dedent(props) ++ "\n"
+  end
+
+  pfn wrap(module : String, header : String, body : String) : String do
+    "mod ${module} do\n  ${header}\n\n" ++ indent(body, "  ") ++ "\n\nend\n"
+  end
+
+  pfn drop_trailing_docs(rev_lines : List(String)) : List(String) do
+    match rev_lines do
+      Cons(l, rest) when String.starts_with(String.trim(l), "doc ") -> drop_trailing_docs(rest)
+      Cons(l, rest) when String.trim(l) == "" -> drop_trailing_docs(rest)
+      _ -> rev_lines
+    end
+  end
+
+  -- ── Finding functions ────────────────────────────────────────────────
+
+  doc "The index and name of the first line that starts a `fn` (or `pfn`) definition."
+  fn signature_line(text : String) : Option((Int, String)) do
+    find_signature(String.split(text, "\n"), 0)
+  end
+
+  pfn find_signature(lines : List(String), i : Int) : Option((Int, String)) do
+    match lines do
+      Nil -> None
+      Cons(l, rest) ->
+        match fn_name_of(l) do
+          Some(n) -> Some((i, n))
+          None -> find_signature(rest, i + 1)
+        end
+    end
+  end
+
+  -- The index of the line that defines the function called `name`.
+  pfn fn_named(lines : List(String), name : String, i : Int) : Option(Int) do
+    match lines do
+      Nil -> None
+      Cons(l, rest) ->
+        match fn_name_of(l) do
+          Some(n) when n == name -> Some(i)
+          _ -> fn_named(rest, name, i + 1)
+        end
+    end
+  end
+
+  pfn fn_name_of(line : String) : Option(String) do
+    let t = String.trim(line)
+    let after = match do
+      String.starts_with(t, "fn ") -> Some(String.slice(t, 3, String.byte_size(t) - 3))
+      String.starts_with(t, "pfn ") -> Some(String.slice(t, 4, String.byte_size(t) - 4))
+      _ -> None
+    end
+    match after do
+      None -> None
+      Some(s) ->
+        match String.index_of(s, "(") do
+          Some(p) when p > 0 -> Some(String.slice(s, 0, p))
+          _ -> None
+        end
+    end
+  end
+
+  -- ── Paths and text ───────────────────────────────────────────────────
+
+  -- "examples/sum_positive.stub" -> "SumPositive"
+  fn module_name(path : String) : String do
+    let base = match String.last_index_of(path, "/") do
+      Some(i) -> String.slice(path, i + 1, String.byte_size(path) - i - 1)
+      None -> path
+    end
+    let stem = match String.index_of(base, ".") do
+      Some(i) -> String.slice(base, 0, i)
+      None -> base
+    end
+    String.join(List.map(String.split(stem, "_"), fn w -> String.to_uppercase(String.slice(w, 0, 1)) ++ String.slice(w, 1, String.byte_size(w) - 1)), "")
+  end
+
+  -- ("examples/sum_positive.stub", "_props.march") -> "examples/sum_positive_props.march"
+  fn with_suffix(path : String, suffix : String) : String do
+    let stem = if String.ends_with(path, ".stub") do String.slice(path, 0, String.byte_size(path) - 5) else path end
+    stem ++ suffix
+  end
+
+  fn dir_of(path : String) : String do
+    match String.last_index_of(path, "/") do
+      Some(i) -> String.slice(path, 0, i)
+      None -> "."
+    end
+  end
+
+  fn indent(text : String, pad : String) : String do
+    String.join(List.map(String.split(text, "\n"), fn l -> if l == "" do l else pad ++ l end), "\n")
+  end
+
+  doc "Remove the indentation every non-blank line shares."
+  fn dedent(text : String) : String do
+    let lines = String.split(text, "\n")
+    let widths = List.filter_map(lines, fn l -> if String.trim(l) == "" do None else Some(leading_spaces(l, 0)) end)
+    let cut = List.fold_left(widths, 1000, fn (m, w) -> if w < m do w else m end)
+    if cut == 0 || cut == 1000 do
+      text
+    else
+      String.join(List.map(lines, fn l -> String.slice(l, cut, String.byte_size(l) - cut)), "\n")
+    end
+  end
+
+  pfn leading_spaces(l : String, i : Int) : Int do
+    if string_byte_at(l, i) == 32 do leading_spaces(l, i + 1) else i end
+  end
+
+  pfn nth_or(xs : List(String), i : Int, d : String) : String do
+    match List.drop(xs, i) do
+      Cons(x, _) -> x
+      Nil -> d
+    end
+  end
+
+end

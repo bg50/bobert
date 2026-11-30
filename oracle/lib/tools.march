@@ -1,0 +1,178 @@
+-- Tools: what the Oracle can do besides talk.
+--
+-- This slice has one tool, `check`: run the real March compiler over a file
+-- and return what it said, as data. The compiler's structured diagnostics
+-- (`march --check-json`, one JSON object per line) are what the Oracle reads
+-- to repair its own code, so they are kept whole: message, position, the
+-- labelled spans and the notes.
+
+mod Tools do
+  needs IO.Process
+
+  type Severity = Error | Warning | Info
+
+  type Span = { line : Int, col : Int, message : String }
+
+  type Diagnostic = {
+    severity : Severity,
+    code : String,
+    line : Int,
+    col : Int,
+    message : String,
+    labels : List(Span),
+    notes : List(String)
+  }
+
+  doc "Where the March compiler lives: $MARCH, else the standard install under $HOME."
+  fn march_path() : String do
+    match Process.env("MARCH") do
+      Ok(Some(p)) -> p
+      _ ->
+        match Process.env("HOME") do
+          Ok(Some(home)) -> home ++ "/.march/bin/march"
+          _ -> "march"
+        end
+    end
+  end
+
+  doc """
+  Typecheck one March file with the real compiler, refinements and
+  capability ceilings included. Returns every diagnostic it reported, or a
+  description of why the compiler could not be run.
+  """
+  fn check(path : String) : Result(List(Diagnostic), String) do
+    match Process.run(march_path(), ["--check-json", path]) do
+      Err(refused) -> Err("not permitted to run the compiler: " ++ Authority.describe(refused))
+      Ok(Err(msg)) -> Err("could not run the compiler: " ++ msg)
+      Ok(Ok(result)) ->
+        let lines = List.filter(String.split(Process.stdout(result), "\n"), fn l -> String.starts_with(l, "{"))
+        let diags = List.filter_map(lines, fn l -> decode(l))
+        -- A crash or a refusal before checking leaves no JSON, only stderr.
+        match (diags, Process.exit_code(result)) do
+          (Nil, code) when code != 0 -> Err("the compiler exited with ${code}: " ++ String.trim(Process.stderr(result)))
+          _ -> Ok(diags)
+        end
+    end
+  end
+
+  -- What running a set of properties showed.
+  type Properties = Held(String) | Refuted(String) | Unbuildable(List(Diagnostic))
+
+  doc """
+  Compile the properties module at `props_path` into a test binary and run
+  it, with `dir` (where the function's module lives) as the library path.
+  Each `Check.all` tries 100 generated inputs; a failure is reported with
+  the smallest input that still fails, which is what the Oracle is shown.
+  """
+  fn run_properties(props_path : String, dir : String) : Result(Properties, String) do
+    match Process.set_env("MARCH_LIB_PATH", dir) do
+      Err(refused) -> Err("not permitted to set the library path: " ++ Authority.describe(refused))
+      Ok(_) -> run_properties_in(props_path)
+    end
+  end
+
+  pfn run_properties_in(props_path : String) : Result(Properties, String) do
+    match check(props_path) do
+      Err(why) -> Err(why)
+      Ok(diags) ->
+        match errors(diags) do
+          Cons(_, _) -> Ok(Unbuildable(errors(diags)))
+          Nil ->
+            let bin = String.slice(props_path, 0, String.byte_size(props_path) - 6) ++ ".bin"
+            match Process.run(march_path(), ["--test", "--compile", "-o", bin, props_path]) do
+              Err(refused) -> Err("not permitted to run the compiler: " ++ Authority.describe(refused))
+              Ok(Err(msg)) -> Err("could not run the compiler: " ++ msg)
+              Ok(Ok(built)) ->
+                if Process.exit_code(built) != 0 do
+                  Err("building the properties failed: " ++ String.trim(Process.stdout(built) ++ Process.stderr(built)))
+                else
+                  match Process.run(bin, []) do
+                    Err(refused) -> Err("not permitted to run the properties: " ++ Authority.describe(refused))
+                    Ok(Err(msg)) -> Err("could not run the properties: " ++ msg)
+                    Ok(Ok(ran)) ->
+                      let report = String.trim(Process.stdout(ran) ++ "\n" ++ Process.stderr(ran))
+                      if Process.exit_code(ran) == 0 do Ok(Held(last_line(report))) else Ok(Refuted(report)) end
+                  end
+                end
+            end
+        end
+    end
+  end
+
+  pfn last_line(s : String) : String do
+    match List.reverse(String.split(s, "\n")) do
+      Cons(l, _) -> l
+      Nil -> s
+    end
+  end
+
+  doc "Only the diagnostics that stop the code from being accepted."
+  fn errors(diags : List(Diagnostic)) : List(Diagnostic) do
+    List.filter(diags, fn d -> is_error(d))
+  end
+
+  pfn is_error(d : Diagnostic) : Bool do
+    match d.severity do
+      Error -> true
+      _ -> false
+    end
+  end
+
+  doc "A diagnostic as the Oracle is shown it: position, message, spans, notes."
+  fn render(d : Diagnostic) : String do
+    let spans = List.map(d.labels, fn s -> "\n    at line ${s.line}, col ${s.col}: ${s.message}")
+    let notes = List.map(d.notes, fn n -> "\n    note: ${n}")
+    "line ${d.line}, col ${d.col} [${d.code}]: ${d.message}" ++ String.join(spans, "") ++ String.join(notes, "")
+  end
+
+  -- ── Decoding --check-json ────────────────────────────────────────────
+
+  pfn decode(line : String) : Option(Diagnostic) do
+    match Json.parse(line) do
+      Err(_) -> None
+      Ok(j) ->
+        Some({
+          severity: severity_of(str(j, "severity")),
+          code: str(j, "code"),
+          line: num(j, "start_line"),
+          col: num(j, "start_col"),
+          message: str(j, "message"),
+          labels: List.map(arr(j, "labels"), fn l -> { line: num(l, "start_line"), col: num(l, "start_col"), message: str(l, "message") }),
+          notes: List.filter_map(arr(j, "notes"), fn n -> match n do
+            Json.Str(s) -> Some(s)
+            _ -> None
+          end)
+        })
+    end
+  end
+
+  pfn severity_of(s : String) : Severity do
+    match s do
+      "error" -> Error
+      "warning" -> Warning
+      _ -> Info
+    end
+  end
+
+  pfn str(j : Json.JsonValue, key : String) : String do
+    match Json.get(j, key) do
+      Some(Json.Str(s)) -> s
+      _ -> ""
+    end
+  end
+
+  pfn num(j : Json.JsonValue, key : String) : Int do
+    match Json.get(j, key) do
+      Some(Json.Number(f)) -> float_to_int(f)
+      _ -> 0
+    end
+  end
+
+  pfn arr(j : Json.JsonValue, key : String) : List(Json.JsonValue) do
+    match Json.get(j, key) do
+      Some(Json.Array(xs)) -> xs
+      _ -> []
+    end
+  end
+
+end

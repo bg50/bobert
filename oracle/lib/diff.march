@@ -12,7 +12,7 @@ mod Diff do
 
   -- A run of changes with its context, or a stretch of unchanged lines
   -- that was folded away.
-  type Piece = Lines(List(Edit)) | Folded(Int)
+  type DiffPiece = Lines(List(Edit)) | Folded(Int)
 
   doc "The edits that turn `old` into `new`. Same and Added carry the new file's line number."
   fn lines(old : String, new : String) : List(Edit) do
@@ -43,7 +43,7 @@ mod Diff do
   end
 
   doc "Group edits into changes with `context` unchanged lines around each; fold the rest."
-  fn hunks(edits : List(Edit), context : Int) : List(Piece) do
+  fn hunks(edits : List(Edit), context : Int) : List(DiffPiece) do
     let arr = Array.from_list(edits)
     let n = Array.length(arr)
     let keep = List.map(List.range(0, n), fn i -> near_change(arr, i, context, n))
@@ -71,7 +71,7 @@ mod Diff do
 
   -- Walk the edits, collecting kept lines into the current piece and
   -- counting runs of dropped ones.
-  pfn group(xs : List((Edit, Bool)), cur : List(Edit), out : List(Piece), folded : Int) : List(Piece) do
+  pfn group(xs : List((Edit, Bool)), cur : List(Edit), out : List(DiffPiece), folded : Int) : List(DiffPiece) do
     match xs do
       Nil -> List.reverse(flush(cur, flush_fold(folded, out)))
       Cons((e, true), rest) -> group(rest, Cons(e, cur), flush_fold(folded, out), 0)
@@ -79,14 +79,14 @@ mod Diff do
     end
   end
 
-  pfn flush(cur : List(Edit), out : List(Piece)) : List(Piece) do
+  pfn flush(cur : List(Edit), out : List(DiffPiece)) : List(DiffPiece) do
     match cur do
       Nil -> out
       _ -> Cons(Lines(List.reverse(cur)), out)
     end
   end
 
-  pfn flush_fold(folded : Int, out : List(Piece)) : List(Piece) do
+  pfn flush_fold(folded : Int, out : List(DiffPiece)) : List(DiffPiece) do
     if folded == 0 do out else Cons(Folded(folded), out) end
   end
 

@@ -7,11 +7,11 @@
 mod ViTest do
   needs IO.Console
 
-  fn keys(s : String) : List(Vi.Key) do
+  fn keys(s : String) : List(Vi.ViKey) do
     keys_go(s, 0, String.byte_size(s), [])
   end
 
-  fn keys_go(s : String, i : Int, n : Int, acc : List(Vi.Key)) : List(Vi.Key) do
+  fn keys_go(s : String, i : Int, n : Int, acc : List(Vi.ViKey)) : List(Vi.ViKey) do
     if i >= n do
       List.reverse(acc)
     else
@@ -22,7 +22,7 @@ mod ViTest do
     end
   end
 
-  fn special(s : String, i : Int) : Option((Vi.Key, Int)) do
+  fn special(s : String, i : Int) : Option((Vi.ViKey, Int)) do
     let names = [("<Esc>", Vi.KEsc), ("<CR>", Vi.KEnter), ("<BS>", Vi.KBackspace),
                  ("<Up>", Vi.KUp), ("<Down>", Vi.KDown), ("<C-d>", Vi.KCtrlD)]
     List.fold_left(names, None, fn (found, pair) -> do
@@ -35,7 +35,7 @@ mod ViTest do
     end)
   end
 
-  fn run(s : String) : (Vi.Ed, Vi.Outcome) do
+  fn run(s : String) : (Vi.Ed, Vi.ViOutcome) do
     Vi.feed(Vi.new([]), keys(s))
   end
 

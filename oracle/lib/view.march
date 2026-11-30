@@ -25,13 +25,13 @@
 
 mod View do
 
-  type Style =
+  type LineStyle =
       SPlain | SFaint | SCode | SFence | SHead(Int)
     | SGood | SWarn | SBad
     | SSame(Int) | SAdded(Int) | SRemoved
-  derive Eq for Style
+  derive Eq for LineStyle
 
-  type Line = { style : Style, text : String }
+  type Line = { style : LineStyle, text : String }
 
   -- A stretch the model wrote. `stop` is -1 while it is still being
   -- written; `read_to` is the last line of it read so far.
@@ -56,8 +56,8 @@ mod View do
     message : String
   }
 
-  type Outcome = VBrowse | VToPrompt | VTake(String) | VCancel
-  derive Eq for Outcome
+  type ViewOutcome = VBrowse | VToPrompt | VTake(String) | VCancel
+  derive Eq for ViewOutcome
 
   fn new(height : Int) : View do
     {
@@ -77,7 +77,7 @@ mod View do
   -- ── Writing into the view ────────────────────────────────────────────
 
   doc "Add complete lines of text in one style."
-  fn add(v : View, style : Style, text : String) : View do
+  fn add(v : View, style : LineStyle, text : String) : View do
     let settled = settle(v)
     let added = List.fold_left(String.split(text, "\n"), settled, fn (acc, t) -> push(acc, style, t))
     { added with open: false }
@@ -87,7 +87,7 @@ mod View do
   Add text as it streams: it continues the line being written if that line
   has the same style, and every newline starts a new one.
   """
-  fn stream(v : View, style : Style, chunk : String) : View do
+  fn stream(v : View, style : LineStyle, chunk : String) : View do
     match String.split(chunk, "\n") do
       Nil -> v
       Cons(first, rest) ->
@@ -119,7 +119,7 @@ mod View do
     end
   end
 
-  pfn push(v : View, style : Style, text : String) : View do
+  pfn push(v : View, style : LineStyle, text : String) : View do
     { v with lines: Array.push(v.lines, { style: style, text: text }) }
   end
 
@@ -396,7 +396,7 @@ mod View do
   -- ── Keys ─────────────────────────────────────────────────────────────
 
   doc "Apply one key."
-  fn step(v : View, key : Vi.Key) : (View, Outcome) do
+  fn step(v : View, key : Vi.ViKey) : (View, ViewOutcome) do
     if v.searching do
       search_key(v, key)
     else
@@ -404,7 +404,7 @@ mod View do
     end
   end
 
-  pfn browse_key(v : View, key : Vi.Key) : (View, Outcome) do
+  pfn browse_key(v : View, key : Vi.ViKey) : (View, ViewOutcome) do
     let n = if v.count > 0 do v.count else 1 end
     let fresh = { v with count: 0, message: "" }
     let half = if v.height / 2 < 1 do 1 else v.height / 2 end
@@ -421,7 +421,7 @@ mod View do
     end
   end
 
-  pfn char_key(v : View, fresh : View, b : Int, n : Int) : (View, Outcome) do
+  pfn char_key(v : View, fresh : View, b : Int, n : Int) : (View, ViewOutcome) do
     match do
       v.y_pending == "y" && b == 121 -> yank(fresh, text_at(v.lines, v.cursor), "yanked a line")
       v.y_pending == "y" && b == 105 -> ({ fresh with y_pending: "yi" }, VBrowse)
@@ -448,7 +448,7 @@ mod View do
     end
   end
 
-  pfn search_key(v : View, key : Vi.Key) : (View, Outcome) do
+  pfn search_key(v : View, key : Vi.ViKey) : (View, ViewOutcome) do
     match key do
       Vi.KEsc -> ({ v with searching: false }, VBrowse)
       Vi.KEnter -> (find({ v with searching: false }, v.query, 1), VBrowse)
@@ -458,7 +458,7 @@ mod View do
     end
   end
 
-  pfn yank(v : View, text : String, note : String) : (View, Outcome) do
+  pfn yank(v : View, text : String, note : String) : (View, ViewOutcome) do
     ({ v with reg: text, y_pending: "", message: note ++ " (p takes it to the prompt)" }, VBrowse)
   end
 
@@ -571,7 +571,7 @@ mod View do
     l.text
   end
 
-  pfn style_at(arr : Array.PVec(Line), i : Int) : Style do
+  pfn style_at(arr : Array.PVec(Line), i : Int) : LineStyle do
     let l = at(arr, i)
     l.style
   end

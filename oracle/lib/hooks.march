@@ -18,7 +18,7 @@ mod Hooks do
 
   -- What a hook concludes. `Pass` lets the loop go on; `Revise` hands the
   -- model feedback it must address; `Halt` stops the loop outright.
-  type Verdict = Pass(String) | Revise(String) | Halt(String)
+  type HookVerdict = Pass(String) | Revise(String) | Halt(String)
 
   type Hook = Compiler | Properties
 
@@ -39,7 +39,7 @@ mod Hooks do
   end
 
   doc "Run one hook on what was just written."
-  fn run(h : Hook, w : Written) : Verdict do
+  fn run(h : Hook, w : Written) : HookVerdict do
     match h do
       Compiler -> compiler(w.module_path)
       Properties -> properties(w)
@@ -51,7 +51,7 @@ mod Hooks do
   the model; warnings and hints are reported but do not block. If the
   compiler itself cannot run, the loop stops: nothing is accepted unchecked.
   """
-  fn compiler(path : String) : Verdict do
+  fn compiler(path : String) : HookVerdict do
     match Tools.check(path) do
       Err(why) -> Halt(why)
       Ok(diags) ->
@@ -72,7 +72,7 @@ mod Hooks do
   compile mean the function's interface drifted from the one they were
   written for, which the model must also fix.
   """
-  fn properties(w : Written) : Verdict do
+  fn properties(w : Written) : HookVerdict do
     match w.props_path do
       None -> Pass("none to run")
       Some(p) ->
@@ -90,11 +90,11 @@ mod Hooks do
   Run every after-write hook, stopping at the first that does not pass.
   Returns each hook's name with its verdict.
   """
-  fn run_after_write(w : Written) : List((String, Verdict)) do
+  fn run_after_write(w : Written) : List((String, HookVerdict)) do
     go(after_write(), w, [])
   end
 
-  pfn go(hooks : List(Hook), w : Written, acc : List((String, Verdict))) : List((String, Verdict)) do
+  pfn go(hooks : List(Hook), w : Written, acc : List((String, HookVerdict))) : List((String, HookVerdict)) do
     match hooks do
       Nil -> List.reverse(acc)
       Cons(h, rest) ->

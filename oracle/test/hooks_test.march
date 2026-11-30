@@ -6,7 +6,7 @@ mod HooksTest do
 
   fn say(s : String) : Unit do Authority.ignore(println(s)) end
 
-  fn report(label : String, vs : List((String, Hooks.Verdict))) : Unit do
+  fn report(label : String, vs : List((String, Hooks.HookVerdict))) : Unit do
     say("== " ++ label)
     List.each(vs, fn pair -> match pair do
       (n, v) -> say("  " ++ n ++ ": " ++ (match v do

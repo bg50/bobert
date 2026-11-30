@@ -27,7 +27,7 @@ mod Oracle do
   let props_rounds = 3
 
   -- What the model's latest reply led to.
-  type Step = Accepted | Rejected(String) | Halted
+  type RoundStep = Accepted | Rejected(String) | Halted
 
   fn main() needs IO.Console, IO.Process, IO.FileRead, IO.FileWrite, IO.Network do
     match System.argv() do
@@ -101,7 +101,7 @@ mod Oracle do
 
   -- Proposed properties must be tests, and must compile against the
   -- signature before any code exists.
-  fn check_proposal(s : Stub.Stub, props : String) : Step do
+  fn check_proposal(s : Stub.Stub, props : String) : RoundStep do
     if not(String.contains(props, "test \"")) do
       Rejected("That contains no `test \"...\" do ... end` block.")
     else
@@ -163,7 +163,7 @@ mod Oracle do
     end
   end
 
-  fn judge_function(s : Stub.Stub, w : Hooks.Written, code : String) : Step do
+  fn judge_function(s : Stub.Stub, w : Hooks.Written, code : String) : RoundStep do
     match write_shown(s.out, Stub.assemble(s, code)) do
       Err(why) -> say_abort("cannot write ${s.out}: " ++ why)
       Ok(_) ->
@@ -210,7 +210,7 @@ mod Oracle do
     end
   end
 
-  fn piece_lines(piece : Diff.Piece) : String do
+  fn piece_lines(piece : Diff.DiffPiece) : String do
     match piece do
       Diff.Folded(n) -> dim("     ⋯ ${n} unchanged line" ++ (if n == 1 do "" else "s" end))
       Diff.Lines(edits) -> String.join(List.map(edits, fn e -> edit_line(e)), "\n")
@@ -242,13 +242,13 @@ mod Oracle do
     List.each(asked, fn m -> say(m.content))
   end
 
-  fn show_verdicts(verdicts : List((String, Hooks.Verdict))) : Unit do
+  fn show_verdicts(verdicts : List((String, Hooks.HookVerdict))) : Unit do
     List.each(verdicts, fn pair -> match pair do
       (name, v) -> say(verdict_line(name, v))
     end)
   end
 
-  fn verdict_line(name : String, v : Hooks.Verdict) : String do
+  fn verdict_line(name : String, v : Hooks.HookVerdict) : String do
     match v do
       Hooks.Pass(note) -> green("✓ ${name}: ${note}")
       Hooks.Revise(feedback) -> yellow("✗ ${name}:\n" ++ Stub.indent(feedback, "  "))
@@ -263,7 +263,7 @@ mod Oracle do
   the feedback `handle` gives until it accepts, aborts, or `limit` rounds
   have passed. Returns the accepted code.
   """
-  fn converse(title : String, messages : List(Lm.Message), round : Int, limit : Int, handle : String -> Step) : Option(String) do
+  fn converse(title : String, messages : List(Lm.Message), round : Int, limit : Int, handle : String -> RoundStep) : Option(String) do
     if round > limit do
       say(red("\nno accepted ${title} after ${limit} rounds"))
       None
@@ -313,7 +313,7 @@ mod Oracle do
 
   -- ── The terminal ─────────────────────────────────────────────────────
 
-  fn draw(p : Lm.Piece) : Unit do
+  fn draw(p : Lm.StreamPiece) : Unit do
     let out = match p do
       Lm.Thinking(t) -> "\x1b[2m" ++ t
       Lm.StartAnswer -> reset() ++ "\n\n"
@@ -334,7 +334,7 @@ mod Oracle do
     Authority.ignore(println(s))
   end
 
-  fn say_abort(why : String) : Step do
+  fn say_abort(why : String) : RoundStep do
     say(red(why))
     Halted
   end

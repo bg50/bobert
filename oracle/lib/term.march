@@ -30,7 +30,7 @@ mod Term do
   end
 
   doc "The next key if one has been typed, without waiting (after raw_poll)."
-  fn poll_key() : Option(Vi.Key) do
+  fn poll_key() : Option(Vi.ViKey) do
     let b = byte()
     match do
       b < 0 -> None
@@ -84,7 +84,7 @@ mod Term do
   end
 
   doc "Wait for the next key."
-  fn key() : Vi.Key do
+  fn key() : Vi.ViKey do
     let b = byte()
     match do
       b < 0 -> key()
@@ -97,7 +97,7 @@ mod Term do
     end
   end
 
-  pfn after_escape() : Vi.Key do
+  pfn after_escape() : Vi.ViKey do
     let b = byte()
     match do
       b < 0 -> Vi.KEsc

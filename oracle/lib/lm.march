@@ -21,7 +21,7 @@ mod Lm do
   -- What the model is producing at a given moment: its hidden reasoning,
   -- or the answer itself. `StartAnswer` comes once, just before the first
   -- piece of the answer, so a display can mark where thinking ended.
-  type Piece = Thinking(String) | StartAnswer | Answer(String)
+  type StreamPiece = Thinking(String) | StartAnswer | Answer(String)
 
   type Reply = {
     answer : String,
@@ -106,7 +106,7 @@ mod Lm do
   from `on_tick` cancels the reply. Returns the whole reply (or what went
   wrong) together with the final state.
   """
-  fn ask_live(ep : Endpoint, messages : List(Message), seed : s, on_piece : s -> Piece -> s, on_tick : s -> (s, Bool)) : (Result(Reply, String), s) do
+  fn ask_live(ep : Endpoint, messages : List(Message), seed : s, on_piece : s -> StreamPiece -> s, on_tick : s -> (s, Bool)) : (Result(Reply, String), s) do
     match Socket.connect(ep.host, ep.port) do
       Err(refused) -> (Err("not permitted to reach the model: " ++ Authority.describe(refused)), seed)
       Ok(Err(e)) -> (Err("cannot reach the model at ${ep.host}:${ep.port}: " ++ Socket.error_message(e)), seed)
@@ -122,7 +122,7 @@ mod Lm do
   end
 
   doc "As ask_live, for a caller with no state of its own and nothing to do between reads."
-  fn ask(ep : Endpoint, messages : List(Message), on_piece : Piece -> ()) : Result(Reply, String) do
+  fn ask(ep : Endpoint, messages : List(Message), on_piece : StreamPiece -> ()) : Result(Reply, String) do
     let (result, _) = ask_live(ep, messages, (), fn (u, p) -> do
       on_piece(p)
       u
@@ -130,7 +130,7 @@ mod Lm do
     result
   end
 
-  pfn pump(sock : Socket, acc : Acc, u : s, on_piece : s -> Piece -> s, on_tick : s -> (s, Bool)) : (Result(Reply, String), s) do
+  pfn pump(sock : Socket, acc : Acc, u : s, on_piece : s -> StreamPiece -> s, on_tick : s -> (s, Bool)) : (Result(Reply, String), s) do
     match Socket.recv_timeout(sock, 16384, 40) do
       Err(e) ->
         if is_timeout(e) do
@@ -172,7 +172,7 @@ mod Lm do
     end
   end
 
-  pfn absorb(acc : Acc, bytes : String, u : s, on_piece : s -> Piece -> s) : Result((Acc, s), String) do
+  pfn absorb(acc : Acc, bytes : String, u : s, on_piece : s -> StreamPiece -> s) : Result((Acc, s), String) do
     match acc.phase do
       Failure(status, body) -> Ok(({ acc with phase: Failure(status, body ++ bytes) }, u))
       Events(rest) ->
@@ -209,7 +209,7 @@ mod Lm do
 
   -- One server-sent event: a chunk of the reply, the final usage record,
   -- or the closing "[DONE]".
-  pfn apply_event(acc : Acc, payload : String, u : s, on_piece : s -> Piece -> s) : (Acc, s) do
+  pfn apply_event(acc : Acc, payload : String, u : s, on_piece : s -> StreamPiece -> s) : (Acc, s) do
     if payload == "[DONE]" do
       (acc, u)
     else

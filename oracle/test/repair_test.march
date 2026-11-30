@@ -1,0 +1,43 @@
+-- The repair rules: they fix exactly their pattern and leave valid March alone.
+--
+-- Run: MARCH_LIB_PATH=lib march test/repair_test.march
+mod RepairTest do
+  needs IO.Console
+
+  fn check(name : String, ok : Bool) : Unit do
+    Authority.ignore(println((if ok do "pass  " else "FAIL  " end) ++ name))
+  end
+
+  fn repaired(code : String) : String do
+    let (out, _) = Repair.apply(code)
+    out
+  end
+
+  fn main() needs IO.Console do
+    -- the line the model got wrong three rounds running
+    let bad = "    List.all(res, fn x ->\n      let count = 1\n      count == 1\n    end)"
+    let (fixed, notes) = Repair.apply(bad)
+    check("adds `do` to a multi-line lambda closed with `end`",
+      fixed == "    List.all(res, fn x -> do\n      let count = 1\n      count == 1\n    end)")
+    check("reports the line it changed", notes == ["line 1: a multi-line lambda closed with `end` needs `do` after its `->`; added"])
+
+    let ok_paren = "  fn f(xs : List(Int)) : Bool do\n    List.all(xs, fn x ->\n      x > 0)\n  end"
+    check("leaves a lambda whose body ends with `)` alone", repaired(ok_paren) == ok_paren)
+
+    let ok_do = "    Check.all(g, fn xs -> do\n      f(xs)\n    end)"
+    check("leaves a lambda that already has `do` alone", repaired(ok_do) == ok_do)
+
+    let arm = "    match xs do\n      Cons(h, t) ->\n        h\n      end"
+    check("leaves a match arm alone (no `fn`)", repaired(arm) == arm)
+
+    let two_args = "    List.fold_left(xs, 0, fn (acc, x) ->\n      acc + x\n    end)"
+    check("handles two-argument lambdas", repaired(two_args) == "    List.fold_left(xs, 0, fn (acc, x) -> do\n      acc + x\n    end)")
+
+    let named = "  fn go() : Int do\n    1\n  end"
+    check("leaves function definitions alone", repaired(named) == named)
+
+    let nested = "  Check.all(g, fn xs -> do\n    List.all(xs, fn x ->\n      x > 0\n    end)\n  end)"
+    check("fixes only the inner lambda when the outer one is right",
+      repaired(nested) == "  Check.all(g, fn xs -> do\n    List.all(xs, fn x -> do\n      x > 0\n    end)\n  end)")
+  end
+end

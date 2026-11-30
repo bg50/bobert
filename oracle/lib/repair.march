@@ -1,0 +1,113 @@
+-- Repair: deterministic fixes for mistakes the model makes over and over.
+--
+-- Each rule is narrow, applies only where its pattern is unambiguous, and
+-- reports what it changed: the repaired code is what gets checked, the
+-- person sees the change in the diff, and the model is told so it can
+-- learn the form. Nothing here guesses; anything it is unsure of is left
+-- for the compiler to reject.
+--
+-- Rules so far:
+--
+--   lambda-do  A multi-line lambda closed with `end` must open with `do`:
+--
+--                  List.all(xs, fn x ->          List.all(xs, fn x -> do
+--                    x > 0              becomes      x > 0
+--                  end)                            end)
+--
+--              It applies only when the line ends in `fn ... ->` and the
+--              first line after the body that is not indented deeper is
+--              an `end` at the lambda line's own indentation. A lambda
+--              whose body simply ends with `)` is valid March and is left
+--              alone.
+
+mod Repair do
+  cap verified
+
+  doc "Apply every rule. Returns the repaired code and one note per change."
+  fn apply(code : String) : (String, List(String)) do
+    lambda_do(code)
+  end
+
+  -- ── lambda-do ────────────────────────────────────────────────────────
+
+  pfn lambda_do(code : String) : (String, List(String)) do
+    let lines = Array.from_list(String.split(code, "\n"))
+    let n = Array.length(lines)
+    let fixed = List.map(List.range(0, n), fn i -> do
+      let l = at(lines, i)
+      if needs_do(lines, i, n) do (String.trim_end(l) ++ " do", Some(i + 1)) else (l, None) end
+    end)
+    let text = String.join(List.map(fixed, fn p -> do
+      let (l, _) = p
+      l
+    end), "\n")
+    let notes = List.filter_map(fixed, fn p -> do
+      let (_, note) = p
+      match note do
+        Some(line) -> Some("line ${line}: a multi-line lambda closed with `end` needs `do` after its `->`; added")
+        None -> None
+      end
+    end)
+    (text, notes)
+  end
+
+  pfn needs_do(lines : Array.PVec(String), i : Int, n : Int) : Bool do
+    let t = String.trim_end(at(lines, i))
+    if is_lambda_head(t) do
+      let ind = indent(at(lines, i))
+      match closing_line(lines, i + 1, n, ind) do
+        Some(j) -> indent(at(lines, j)) == ind && String.starts_with(String.trim(at(lines, j)), "end")
+        None -> false
+      end
+    else
+      false
+    end
+  end
+
+  -- A line ending in `fn <params> ->`: the last `fn ` on the line, with
+  -- no other `->` between it and the end.
+  pfn is_lambda_head(t : String) : Bool do
+    if not(String.ends_with(t, "->")) do
+      false
+    else
+      match String.last_index_of(t, "fn ") do
+        None -> false
+        Some(p) ->
+          let ok_before = p == 0 || not(is_ident_byte(string_byte_at(t, p - 1)))
+          match String.index_of_from(t, "->", p) do
+            Some(arrow) -> ok_before && arrow == String.byte_size(t) - 2
+            None -> false
+          end
+      end
+    end
+  end
+
+  -- The first non-blank line from `j` on that is not indented deeper than `ind`.
+  pfn closing_line(lines : Array.PVec(String), j : Int, n : Int, ind : Int) : Option(Int) do
+    if j >= n do
+      None
+    else
+      let l = at(lines, j)
+      if String.trim(l) == "" || indent(l) > ind do closing_line(lines, j + 1, n, ind) else Some(j) end
+    end
+  end
+
+  -- ── Helpers ──────────────────────────────────────────────────────────
+
+  pfn at(arr : Array.PVec(String), i : Int) : String do
+    if i >= 0 && i < Array.length(arr) do Array.get(arr, i) else "" end
+  end
+
+  pfn indent(s : String) : Int do
+    count_spaces(s, 0)
+  end
+
+  pfn count_spaces(s : String, i : Int) : Int do
+    if string_byte_at(s, i) == 32 do count_spaces(s, i + 1) else i end
+  end
+
+  pfn is_ident_byte(b : Int) : Bool do
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+  end
+
+end

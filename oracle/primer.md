@@ -22,7 +22,23 @@ No prose. Code fences are optional.
     _ -> "other"
   end
 - Guards: `Cons(h, _) when h > 0 -> ...`
-- Lambdas: fn x -> x + 1, fn (acc, x) -> acc + x
+- `_` is only a pattern. It is never a value on the right of `->` or `=`.
+
+## Lambdas
+
+- One line: fn x -> x + 1
+- Two arguments: fn (acc, x) -> acc + x   (this is NOT a tuple pattern)
+- Several lines: wrap the body in `do ... end`:
+
+      List.all(xs, fn x -> do
+        let doubled = x * 2
+        doubled > 0
+      end)
+
+  Never close a lambda with `end` unless its body opened with `do`.
+- Never write `let ... in`. A `let` is a line of its own; the last line
+  is the value.
+- To take apart a tuple: `let (a, b) = pair` on its own line.
 - Helper functions are separate `fn` definitions written BEFORE the
   requested function, at the same level. There is no `let ... in` and no
   `where`; a helper is just another function.

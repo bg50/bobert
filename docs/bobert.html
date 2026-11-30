@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bobert Project Rundown</title>
+<style>
+  :root {
+    --bg: #f7f5f0; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b675f; --line: #d9d4c8;
+    --accent: #2f6f6a; --accent-soft: #e3efed; --warn: #a1620a; --warn-soft: #fbf0dc;
+    --good: #2e7d32; --good-soft: #e5f2e6; --bad: #a33a2c; --future: #8a8579;
+    --code-bg: #f0ede6; --shadow: 0 1px 2px rgba(0,0,0,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #a29e94; --line: #3a3934;
+      --accent: #6cc0b8; --accent-soft: #1f3331; --warn: #e3a44a; --warn-soft: #3a2f1d;
+      --good: #7cc07f; --good-soft: #1f3020; --bad: #e0806f; --future: #8d897f;
+      --code-bg: #262623; --shadow: none;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #a29e94; --line: #3a3934;
+    --accent: #6cc0b8; --accent-soft: #1f3331; --warn: #e3a44a; --warn-soft: #3a2f1d;
+    --good: #7cc07f; --good-soft: #1f3020; --bad: #e0806f; --future: #8d897f;
+    --code-bg: #262623; --shadow: none;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.6 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 980px; margin: 0 auto; padding: 48px 16px 96px; }
+  h1 { font-size: 2.4rem; line-height: 1.15; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 1.45rem; margin: 64px 0 12px; letter-spacing: -0.01em; }
+  h3 { font-size: 1.05rem; margin: 28px 0 8px; }
+  p { margin: 0 0 14px; }
+  .lede { font-size: 1.15rem; color: var(--muted); max-width: 46em; }
+  .kicker { text-transform: uppercase; letter-spacing: .12em; font-size: .75rem; color: var(--accent); font-weight: 600; margin-bottom: 8px; }
+  code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .88em; }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); padding: 14px 16px; border-radius: 8px; overflow-x: auto; line-height: 1.5; margin: 0 0 16px; }
+  pre code { background: none; padding: 0; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 28px 0 8px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow); }
+  .stat b { display: block; font-size: 1.6rem; line-height: 1.2; }
+  .stat span { color: var(--muted); font-size: .85rem; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; box-shadow: var(--shadow); }
+  .card h3 { margin-top: 0; }
+  .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+  ul { padding-left: 20px; margin: 0 0 14px; }
+  li { margin-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 18px; font-size: .94rem; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: .82rem; text-transform: uppercase; letter-spacing: .05em; }
+  .table-wrap { overflow-x: auto; }
+  .pill { display: inline-block; font-size: .75rem; font-weight: 600; padding: 1px 8px; border-radius: 99px; white-space: nowrap; }
+  .now { background: var(--good-soft); color: var(--good); }
+  .partly { background: var(--warn-soft); color: var(--warn); }
+  .later { background: var(--code-bg); color: var(--future); }
+  figure { margin: 18px 0 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { color: var(--muted); font-size: .88rem; margin-top: 10px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: .82rem; color: var(--muted); margin-top: 8px; }
+  .legend i { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--accent); vertical-align: middle; margin-right: 6px; }
+  .legend i.dash { border-top: 2px dashed var(--future); }
+  .flow { counter-reset: step; list-style: none; padding: 0; margin: 0; }
+  .flow li { position: relative; padding: 10px 0 10px 44px; border-left: 2px solid var(--line); margin-left: 14px; }
+  .flow li::before { counter-increment: step; content: counter(step); position: absolute; left: -15px; top: 9px; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--bg); font-weight: 700; font-size: .85rem; display: grid; place-items: center; }
+  .flow li:last-child { border-left-color: transparent; }
+  .note { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 12px 14px; border-radius: 0 8px 8px 0; margin: 12px 0 18px; }
+  footer { margin-top: 72px; color: var(--muted); font-size: .85rem; border-top: 1px solid var(--line); padding-top: 16px; }
+  /* SVG theming */
+  .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+  .box-accent { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+  .box-future { fill: none; stroke: var(--future); stroke-width: 1.5; stroke-dasharray: 6 5; }
+  .zone { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 2 4; }
+  .t { fill: var(--ink); font: 600 14px ui-sans-serif, -apple-system, system-ui, sans-serif; }
+  .ts { fill: var(--muted); font: 12px ui-sans-serif, -apple-system, system-ui, sans-serif; }
+  .tf { fill: var(--future); font: 600 14px ui-sans-serif, -apple-system, system-ui, sans-serif; }
+  .tz { fill: var(--muted); font: 600 11px ui-sans-serif, -apple-system, system-ui, sans-serif; letter-spacing: .1em; text-transform: uppercase; }
+  .edge { stroke: var(--accent); stroke-width: 1.6; fill: none; }
+  .edge-future { stroke: var(--future); stroke-width: 1.6; fill: none; stroke-dasharray: 6 5; }
+  .edge-dep { stroke: var(--muted); stroke-width: 1.2; fill: none; opacity: .7; }
+  .arrow { fill: var(--accent); }
+  .arrow-f { fill: var(--future); }
+  .arrow-d { fill: var(--muted); }
+  .te { fill: var(--accent); font: 12px ui-sans-serif, -apple-system, system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<main>
+
+<div class="kicker">Project rundown · November 30, 2026</div>
+<h1>Bobert</h1>
+<p class="lede">An operating system written in March that will run in WebAssembly. Its shell is the language itself, a local model called the Oracle writes code as you watch, and the compiler decides what gets in. TempleOS inspired it, but the spirit is reflective rather than religious: it is a place to work out how people and machines should write software together now that LLMs are everywhere, and to slow down enough to read what the machine writes.</p>
+
+<div class="stats">
+  <div class="stat"><b>3,444</b><span>lines of March in the Oracle, across 14 modules</span></div>
+  <div class="stat"><b>~95</b><span>automated checks, none needing the GPU</span></div>
+  <div class="stat"><b>42</b><span>commits, each one building on its own</span></div>
+  <div class="stat"><b>Gemma 4</b><span>26B-A4B, 4-bit, on an M5 MacBook Air with 32 GB</span></div>
+</div>
+
+<h2>The idea</h2>
+<div class="cards">
+  <div class="card">
+    <h3>The shell is the language</h3>
+    <p>As at TempleOS's HolyC prompt, there is no separate command language. You write March, and the Oracle writes March on your behalf.</p>
+  </div>
+  <div class="card">
+    <h3>The Oracle is the lens</h3>
+    <p>A local model sees into every action. You write a <code>doc</code> comment and a signature; it writes the function while you watch, and you judge the result as real code.</p>
+  </div>
+  <div class="card">
+    <h3>The compiler is the referee</h3>
+    <p>March's capabilities, types, refinement proofs and property tests decide what is accepted. They run as hooks the model cannot skip.</p>
+  </div>
+  <div class="card">
+    <h3>You are made to read</h3>
+    <p>Nothing is summarised away. Every write appears as a highlighted diff, every rejection shows exactly what went back to the model, and when the machine finishes you are taken to the top of what you have not read yet.</p>
+  </div>
+</div>
+
+<h2>What it does today</h2>
+<p>The Oracle runs natively on the laptop as a terminal shell. Run <code>oracle/oracle</code> and you get a vim-style prompt below a live view of the session.</p>
+<ol class="flow">
+  <li><b>You write a stub</b> at the prompt: a <code>doc "..."</code> line and an <code>fn name(...) : Type do</code> signature. You can also add your own <code>test</code> properties below it.</li>
+  <li><b>Properties come first.</b> If you wrote none, the model proposes some before any code exists. They are compiled against your signature, and you accept or decline them after reading them.</li>
+  <li><b>The function streams in.</b> The model's thinking streams in dimmed and its code highlighted, each under a heading. You can scroll, search and fold while it writes, and <code>Ctrl-C</code> cancels.</li>
+  <li><b>Known mistakes are repaired.</b> Deterministic rules fix errors the model repeats, such as a multi-line lambda missing its <code>do</code>. Each repair shows in the diff and the model is told about it.</li>
+  <li><b>The hooks judge it.</b> Every write is shown as a diff against the previous attempt. The real compiler then checks the module with <code>cap verified</code>, and the properties run on 100 generated inputs each.</li>
+  <li><b>Rejections go back to the model.</b> Feedback includes the offending line with a caret, the compiler's suggestion (labelled as a guess when the compiler says it is one), or the smallest input that breaks a property. This repeats for up to four rounds.</li>
+  <li><b>You are taken to the unread.</b> When the run ends, the view jumps to the top of the latest unread chunk. Unread lines carry a margin bar, and <code>U</code> walks down the stack of chunks.</li>
+</ol>
+
+<h3>The keys</h3>
+<div class="table-wrap"><table>
+  <tr><th>Where</th><th>Keys</th></tr>
+  <tr><td>Prompt</td><td>Insert and normal mode, <code>h l w b e 0 ^ $ gg G</code> with counts, <code>i a I A o O</code>, <code>x X dd D cc C dw cw yy p P r J u</code>, Up and Down for earlier entries, <code>Enter</code> in normal mode to send, <code>k</code> on the first line to go up into the session</td></tr>
+  <tr><td>Session</td><td><code>j k Ctrl-D Ctrl-U gg G</code>, <code>L</code> to fold or unfold, <code>U</code> for the next unread chunk, <code>/ n N</code> to search, <code>yy yip p Enter</code> to take text to the prompt, <code>i q Esc</code> to go back</td></tr>
+  <tr><td>Commands</td><td><code>:q</code>, <code>:help</code>, <code>:yes</code> to accept proposed properties without asking, <code>:log</code> to show where the session is kept</td></tr>
+</table></div>
+<p><b>Folding.</b> <code>L</code> folds the block under the cursor: the line and everything indented deeper than it. A section heading folds everything up to the next heading of its level. A block cannot be folded while it, or anything inside it, is still being written.</p>
+<p><b>Where things are kept.</b> Each session lives in <code>~/.bobert/sessions/&lt;time&gt;/</code>, holding the stubs, the modules written and a plain-text <code>session.log</code>. <code>oracle/oracle --yes some.stub</code> does a single run and prints it instead of opening the shell.</p>
+
+<h2>Topology</h2>
+<p>Everything runs on one machine. The March compiler is OCaml plus LLVM and cannot run inside a browser, so the Oracle and the compiler live natively beside the model. The browser OS will connect to them.</p>
+<figure>
+<svg viewBox="0 0 940 520" role="img" aria-labelledby="topo-title">
+  <title id="topo-title">System topology: what runs where, today and planned</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker>
+    <marker id="af" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrow-f"/></marker>
+  </defs>
+
+  <rect x="12" y="12" width="640" height="496" rx="16" class="zone"/>
+  <text x="32" y="38" class="tz">M5 MacBook Air · 32 GB unified memory</text>
+
+  <!-- you -->
+  <rect x="40" y="62" width="180" height="70" rx="10" class="box"/>
+  <text x="130" y="92" text-anchor="middle" class="t">You</text>
+  <text x="130" y="112" text-anchor="middle" class="ts">a terminal, vim keys</text>
+
+  <!-- oracle shell -->
+  <rect x="270" y="52" width="350" height="190" rx="12" class="box-accent"/>
+  <text x="445" y="80" text-anchor="middle" class="t">Oracle shell</text>
+  <text x="445" y="99" text-anchor="middle" class="ts">native March process (the interpreter)</text>
+  <text x="290" y="130" class="ts">prompt (Vi) · live view (View) · folding</text>
+  <text x="290" y="150" class="ts">unread chunks · highlighted diffs</text>
+  <text x="290" y="170" class="ts">the loop: properties → function → hooks</text>
+  <text x="290" y="190" class="ts">repairs · feedback to the model</text>
+  <text x="290" y="215" class="ts">needs IO.Console, Process, File, Network</text>
+
+  <!-- LM studio -->
+  <rect x="40" y="300" width="250" height="120" rx="12" class="box"/>
+  <text x="165" y="330" text-anchor="middle" class="t">LM Studio · Gemma 4</text>
+  <text x="165" y="352" text-anchor="middle" class="ts">26B-A4B IT, 4-bit MLX, Metal GPU</text>
+  <text x="165" y="372" text-anchor="middle" class="ts">256k context · 127.0.0.1:1234</text>
+  <text x="165" y="392" text-anchor="middle" class="ts">American model only (a hard rule)</text>
+
+  <!-- compiler -->
+  <rect x="330" y="300" width="290" height="120" rx="12" class="box"/>
+  <text x="475" y="330" text-anchor="middle" class="t">March compiler 0.8.0</text>
+  <text x="475" y="352" text-anchor="middle" class="ts">march --check-json · cap verified</text>
+  <text x="475" y="372" text-anchor="middle" class="ts">Z3 for refinements</text>
+  <text x="475" y="392" text-anchor="middle" class="ts">property test binaries (LLVM, clang)</text>
+
+  <!-- session dir -->
+  <rect x="330" y="446" width="290" height="50" rx="10" class="box"/>
+  <text x="475" y="476" text-anchor="middle" class="ts">~/.bobert/sessions/&lt;time&gt;/ · stubs, modules, log</text>
+
+  <!-- edges now -->
+  <path d="M220 97 L266 97" class="edge" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="243" y="88" text-anchor="middle" class="te">keys</text>
+  <path d="M330 242 L215 296" class="edge" marker-end="url(#a)"/>
+  <text x="196" y="258" text-anchor="end" class="te">chat stream (SSE)</text>
+  <text x="196" y="274" text-anchor="end" class="te">over a raw socket</text>
+  <path d="M475 242 L475 296" class="edge" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="484" y="272" class="te">check, test, diagnostics</text>
+  <path d="M620 200 L638 200 L638 471 L626 471" class="edge" marker-end="url(#a)"/>
+  <text x="630" y="438" text-anchor="end" class="te">writes</text>
+
+  <!-- future -->
+  <rect x="690" y="62" width="230" height="140" rx="12" class="box-future"/>
+  <text x="805" y="92" text-anchor="middle" class="tf">Browser OS</text>
+  <text x="805" y="114" text-anchor="middle" class="ts">wasm32 kernel in March</text>
+  <text x="805" y="134" text-anchor="middle" class="ts">DolDoc-style documents</text>
+  <text x="805" y="154" text-anchor="middle" class="ts">a JS "machine" for devices</text>
+  <text x="805" y="182" text-anchor="middle" class="ts">probe exists, does not build</text>
+
+  <rect x="690" y="300" width="230" height="120" rx="12" class="box-future"/>
+  <text x="805" y="330" text-anchor="middle" class="tf">Blog embed</text>
+  <text x="805" y="352" text-anchor="middle" class="ts">boots in a container on</text>
+  <text x="805" y="372" text-anchor="middle" class="ts">the owner's website</text>
+  <text x="805" y="392" text-anchor="middle" class="ts">form still open</text>
+
+  <path d="M686 132 L624 132" class="edge-future" marker-end="url(#af)" marker-start="url(#af)"/>
+  <text x="655" y="122" text-anchor="middle" class="ts">shell</text>
+  <path d="M805 206 L805 296" class="edge-future" marker-end="url(#af)"/>
+  <text x="815" y="256" class="ts">reduced mode</text>
+</svg>
+<div class="legend"><span><i></i>running today</span><span><i class="dash"></i>planned</span></div>
+<figcaption>The browser OS will hand March to the native side, which already holds the model and the compiler. How the blog version works without a GPU (a smaller model, recorded sessions, or a hosted container) is still an open choice.</figcaption>
+</figure>
+
+<h2>Implementation</h2>
+<p>The Oracle is written in March itself: 14 modules in <code>oracle/lib/</code>. The arrows show which module calls which. Pure modules, which hold no capabilities and are tested on plain values, are marked; the three marked <code>cap verified</code> have every refinement proved, not just left unrefuted.</p>
+<figure>
+<svg viewBox="0 0 940 600" role="img" aria-labelledby="impl-title">
+  <title id="impl-title">Module structure of the Oracle</title>
+  <defs>
+    <marker id="d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow-d"/></marker>
+  </defs>
+
+  <text x="20" y="34" class="tz">Interface</text>
+  <text x="20" y="214" class="tz">Flow</text>
+  <text x="20" y="394" class="tz">Model, tools, display</text>
+
+  <!-- interface row y=50 -->
+  <rect x="20" y="48" width="170" height="80" rx="10" class="box-accent"/>
+  <text x="105" y="76" text-anchor="middle" class="t">Shell</text>
+  <text x="105" y="96" text-anchor="middle" class="ts">prompt + session loop</text>
+  <text x="105" y="114" text-anchor="middle" class="ts">208 lines</text>
+
+  <rect x="210" y="48" width="160" height="80" rx="10" class="box"/>
+  <text x="290" y="76" text-anchor="middle" class="t">Vi</text>
+  <text x="290" y="96" text-anchor="middle" class="ts">vim editor · pure</text>
+  <text x="290" y="114" text-anchor="middle" class="ts">586 lines · 34 tests</text>
+
+  <rect x="390" y="48" width="170" height="80" rx="10" class="box"/>
+  <text x="475" y="76" text-anchor="middle" class="t">View</text>
+  <text x="475" y="96" text-anchor="middle" class="ts">folds, unread · pure</text>
+  <text x="475" y="114" text-anchor="middle" class="ts">612 lines · 14 tests</text>
+
+  <rect x="580" y="48" width="160" height="80" rx="10" class="box"/>
+  <text x="660" y="76" text-anchor="middle" class="t">Ui</text>
+  <text x="660" y="96" text-anchor="middle" class="ts">line or screen mode</text>
+  <text x="660" y="114" text-anchor="middle" class="ts">232 lines</text>
+
+  <rect x="760" y="48" width="160" height="80" rx="10" class="box"/>
+  <text x="840" y="76" text-anchor="middle" class="t">Term</text>
+  <text x="840" y="96" text-anchor="middle" class="ts">raw tty, key polling</text>
+  <text x="840" y="114" text-anchor="middle" class="ts">127 lines</text>
+
+  <!-- flow row y=230 -->
+  <rect x="20" y="228" width="200" height="90" rx="10" class="box-accent"/>
+  <text x="120" y="256" text-anchor="middle" class="t">Oracle</text>
+  <text x="120" y="276" text-anchor="middle" class="ts">properties → function</text>
+  <text x="120" y="294" text-anchor="middle" class="ts">rounds, feedback · 418 lines</text>
+
+  <rect x="245" y="228" width="160" height="90" rx="10" class="box"/>
+  <text x="325" y="256" text-anchor="middle" class="t">Stub</text>
+  <text x="325" y="276" text-anchor="middle" class="ts">stubs → modules · pure</text>
+  <text x="325" y="294" text-anchor="middle" class="ts">217 lines</text>
+
+  <rect x="425" y="228" width="160" height="90" rx="10" class="box"/>
+  <text x="505" y="256" text-anchor="middle" class="t">Repair</text>
+  <text x="505" y="276" text-anchor="middle" class="ts">known-mistake rules</text>
+  <text x="505" y="294" text-anchor="middle" class="ts">cap verified · 8 tests</text>
+
+  <rect x="605" y="228" width="160" height="90" rx="10" class="box"/>
+  <text x="685" y="256" text-anchor="middle" class="t">Hooks</text>
+  <text x="685" y="276" text-anchor="middle" class="ts">compiler, properties</text>
+  <text x="685" y="294" text-anchor="middle" class="ts">named, unskippable</text>
+
+  <!-- bottom row y=410 -->
+  <rect x="20" y="410" width="160" height="90" rx="10" class="box"/>
+  <text x="100" y="438" text-anchor="middle" class="t">Lm</text>
+  <text x="100" y="458" text-anchor="middle" class="ts">chat API over a socket</text>
+  <text x="100" y="476" text-anchor="middle" class="ts">state threaded · 271 lines</text>
+
+  <rect x="200" y="410" width="140" height="90" rx="10" class="box"/>
+  <text x="270" y="438" text-anchor="middle" class="t">Sse</text>
+  <text x="270" y="458" text-anchor="middle" class="ts">event-stream parser</text>
+  <text x="270" y="476" text-anchor="middle" class="ts">pure · 54 lines</text>
+
+  <rect x="605" y="410" width="160" height="90" rx="10" class="box"/>
+  <text x="685" y="438" text-anchor="middle" class="t">Tools</text>
+  <text x="685" y="458" text-anchor="middle" class="ts">march --check-json</text>
+  <text x="685" y="476" text-anchor="middle" class="ts">test binaries · 238 lines</text>
+
+  <rect x="380" y="410" width="160" height="90" rx="10" class="box"/>
+  <text x="460" y="438" text-anchor="middle" class="t">Diff</text>
+  <text x="460" y="458" text-anchor="middle" class="ts">LCS line diff</text>
+  <text x="460" y="476" text-anchor="middle" class="ts">cap verified · 175 lines</text>
+
+  <rect x="780" y="410" width="140" height="90" rx="10" class="box"/>
+  <text x="850" y="438" text-anchor="middle" class="t">Highlight</text>
+  <text x="850" y="458" text-anchor="middle" class="ts">used by View, Shell</text>
+  <text x="850" y="476" text-anchor="middle" class="ts">cap verified · 84 lines</text>
+
+  <!-- dependencies: right-angled, through the gaps between rows -->
+  <path d="M190 88 L206 88" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M580 88 L564 88" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M740 88 L756 88" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M105 128 L105 224" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M150 128 L150 160 L475 160 L475 132" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M150 160 L660 160 L660 132" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M150 160 L860 160 L860 132" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M190 228 L190 195 L700 195 L700 132" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M220 273 L241 273" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M200 318 L200 340 L505 340 L505 322" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M200 340 L650 340 L650 322" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M200 340 L750 340 L750 406" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M60 318 L60 406" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M160 318 L160 375 L460 375 L460 406" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M180 455 L196 455" class="edge-dep" marker-end="url(#d)"/>
+  <path d="M720 318 L720 406" class="edge-dep" marker-end="url(#d)"/>
+
+  <text x="20" y="548" class="ts">Also: stdlib Json, Socket, Process, File, Array, Check, Gen.  Tests: test/*.march, test/e2e.sh, test/shell_smoke.sh,</text>
+  <text x="20" y="568" class="ts">test/view_props.sh, and test/fake_lm.mjs, a scripted stand-in for LM Studio that streams like it does.</text>
+</svg>
+<figcaption>Some choices here were forced by the compiler. Hooks are named variants rather than closures kept in a list, because March's capability analysis cannot trace authority through a function taken out of a data structure. Property tests live in their own module, so that the clock and process access they need are not granted to the code under test. The model reader threads the caller's state through every streamed piece, because March has no mutation.</figcaption>
+</figure>
+
+<h3>How a round moves through the modules</h3>
+<pre><code>Shell ──entry──▶ Stub.parse ──▶ Oracle.run
+                                  │
+   ┌──────────────────────────────┘
+   ▼
+ converse ──▶ Lm.ask_live ──socket──▶ Gemma          (each piece ─▶ Ui.stream ─▶ View)
+   │              ◀── Sse ◀── stream                  (between reads ─▶ Ui.poll ─▶ keys)
+   ▼
+ Repair.apply ─▶ Stub.assemble ─▶ write + Diff ─▶ Ui (highlighted diff)
+   ▼
+ Hooks.run_after_write ─▶ Tools.check (march --check-json)
+                       └▶ Tools.run_properties (test binary, 100 inputs each)
+   ▼
+ accepted ─▶ Ui.finished ─▶ View.jump_unread      rejected ─▶ feedback ─▶ next round</code></pre>
+
+<h2>What March brings to it</h2>
+<div class="table-wrap"><table>
+  <tr><th>Feature</th><th>What it gives Bobert</th><th>Status</th></tr>
+  <tr><td>Capabilities (<code>needs</code>; <code>main</code>'s grant is a ceiling)</td><td>Code declares what it may touch, and the compiler enforces that across the whole call graph. Oracle-written modules are pure unless your stub grants more. A refused action comes back as a value naming what was refused and why.</td><td><span class="pill now">in use</span></td></tr>
+  <tr><td>Diagnostics (call paths, values, fixes, JSON)</td><td>The repair loop runs on them: the model reads exactly what you read.</td><td><span class="pill now">in use</span></td></tr>
+  <tr><td>Refinement types with Z3</td><td>Your signature becomes a specification. Under <code>cap verified</code> it is a proof; by default an undecided claim passes with only a hint, which is why Oracle modules are always strict.</td><td><span class="pill now">in use</span></td></tr>
+  <tr><td>Property testing (<code>Check</code>, <code>Gen</code>, shrinking)</td><td>Covers what the solver cannot prove. A failure shrinks to a minimal counterexample, which goes back to the model.</td><td><span class="pill now">in use</span></td></tr>
+  <tr><td>Exhaustive <code>match</code>, ADTs, no mutation</td><td>Every case of every state is handled. The editor and the view are pure state machines that can be tested without a terminal.</td><td><span class="pill now">in use</span></td></tr>
+  <tr><td>Linear types and typestate</td><td>Files and devices that must be used exactly once, in the right state.</td><td><span class="pill later">later</span></td></tr>
+  <tr><td>Session types</td><td>Checked protocols between the shell, the Oracle and the kernel.</td><td><span class="pill later">later</span></td></tr>
+  <tr><td>Remote shell, hot reload</td><td>A working model for the Oracle acting on a running system: each input is typechecked against the live code and audited before it runs.</td><td><span class="pill later">later</span></td></tr>
+  <tr><td>WebAssembly targets</td><td>Where the OS will run.</td><td><span class="pill partly">rough</span></td></tr>
+</table></div>
+
+<h2>What it will become</h2>
+<div class="cards">
+  <div class="card"><h3>DolDoc-style documents</h3><p>Prose, code and output as one kind of object, used throughout the OS. The session log and the foldable view are its first ancestors.</p></div>
+  <div class="card"><h3>The browser OS</h3><p>A March kernel compiled to wasm32: an interrupt-driven state machine, with a C boot shim and a JS "machine" providing the devices. A probe in <code>experiments/wasm-kernel/</code> records what works and what doesn't.</p></div>
+  <div class="card"><h3>More of the prompt</h3><p>Evaluating plain March expressions, editing existing code instead of writing new functions, and keeping history across sessions.</p></div>
+  <div class="card"><h3>More hooks</h3><p>Hooks before a tool runs, approval of capabilities before code executes, and more repair rules as new model habits show up.</p></div>
+  <div class="card"><h3>A tuned Oracle</h3><p>Shorter thinking (over 90% of output today), better primers, and other American models measured on the same tasks.</p></div>
+  <div class="card"><h3>The blog</h3><p>Booting in a container on the owner's website. How visitors get an Oracle without a local GPU is still to be decided.</p></div>
+</div>
+
+<h2>Decisions so far</h2>
+<div class="table-wrap"><table>
+  <tr><th>Question</th><th>Decided</th></tr>
+  <tr><td>What is the inspiration?</td><td>TempleOS, minus the religion: the shell is the language, DolDoc is worth replicating, and the spirit is reflection on working with LLMs</td></tr>
+  <tr><td>What does the prompt take?</td><td>Intent as March: a <code>doc</code> comment and a signature that the Oracle completes, which you judge as code</td></tr>
+  <tr><td>Which model?</td><td>American models only. Gemma 4 26B-A4B IT (Google), 4-bit, fitting a 32 GB fanless Air</td></tr>
+  <tr><td>Which harness?</td><td>Our own, written in March, with OpenCode as inspiration only</td></tr>
+  <tr><td>How strict?</td><td><code>cap verified</code> on everything the Oracle writes</td></tr>
+  <tr><td>Who writes properties?</td><td>Either: yours if the stub has them, otherwise the Oracle proposes and you accept</td></tr>
+  <tr><td>Document or prompt?</td><td>A prompt with vim navigation, which can move through the whole session</td></tr>
+  <tr><td>How is output shown?</td><td>In full. Highlighted diffs rather than raw listings, folding with <code>L</code>, and a jump to the unread when the machine finishes</td></tr>
+</table></div>
+
+<h2>Honest limits</h2>
+<div class="note">
+  <ul>
+    <li><b>It is slow.</b> Gemma thinks for 3 to 6 minutes a round; the first full real run took about 18 minutes.</li>
+    <li><b>The new interface has not met Gemma.</b> The live view, folding and the unread jump are tested against a scripted model, not yet against the real one.</li>
+    <li><b>March is young.</b> It is at 0.8.0. Its wasm targets do not link out of the box, <code>Process.run</code> leaks stderr, and unproved refinements pass silently unless the module is strict.</li>
+    <li><b>Small things.</b> The shell assumes ASCII input and does not notice a window being resized.</li>
+  </ul>
+</div>
+
+<footer>
+  Bobert · branch <code>oracle-harness</code> · every decision and its reasoning is in the project's decision graph (deciduous). Run the shell with <code>oracle/oracle</code>. The tests in <code>oracle/test/</code> need no GPU.
+</footer>
+</main>
+</body>
+</html>

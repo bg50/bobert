@@ -1,0 +1,109 @@
+-- Hooks: rules the Oracle cannot skip.
+--
+-- A hook is March code the harness runs at a fixed point in the loop. The
+-- model never decides whether a hook runs; it only sees what the hook said.
+--
+-- Hooks are a closed set of named variants, each run by a named function,
+-- rather than function values kept in a list. That is deliberate: March's
+-- capability analysis cannot trace authority through a function taken out
+-- of a data structure, so a list of closures would hide what each hook may
+-- touch, and the compiler would refuse to certify the harness's bound.
+-- Naming them keeps every hook's `needs` visible and checked. Adding a hook
+-- means adding a variant, a line in `after_write`, and an arm in `run`.
+--
+-- One hook point exists so far: after the Oracle writes the function.
+
+mod Hooks do
+  needs IO.Process
+
+  -- What a hook concludes. `Pass` lets the loop go on; `Revise` hands the
+  -- model feedback it must address; `Halt` stops the loop outright.
+  type Verdict = Pass(String) | Revise(String) | Halt(String)
+
+  type Hook = Compiler | Properties
+
+  -- What was just written: the function's module, the properties module if
+  -- there is one, and the directory both live in.
+  type Written = { module_path : String, props_path : Option(String), dir : String }
+
+  doc "The hooks that run after the Oracle writes the function, in order."
+  fn after_write() : List(Hook) do
+    [Compiler, Properties]
+  end
+
+  fn name(h : Hook) : String do
+    match h do
+      Compiler -> "march --check"
+      Properties -> "properties"
+    end
+  end
+
+  doc "Run one hook on what was just written."
+  fn run(h : Hook, w : Written) : Verdict do
+    match h do
+      Compiler -> compiler(w.module_path)
+      Properties -> properties(w)
+    end
+  end
+
+  doc """
+  Run the real compiler over the function's module. Any error is fed back to
+  the model; warnings and hints are reported but do not block. If the
+  compiler itself cannot run, the loop stops: nothing is accepted unchecked.
+  """
+  fn compiler(path : String) : Verdict do
+    match Tools.check(path) do
+      Err(why) -> Halt(why)
+      Ok(diags) ->
+        match Tools.errors(diags) do
+          Nil ->
+            match diags do
+              Nil -> Pass("clean")
+              _ -> Pass("clean, but:\n" ++ String.join(List.map(diags, fn d -> "  " ++ Tools.render(d)), "\n"))
+            end
+          errs -> Revise(String.join(List.map(errs, fn d -> Tools.render(d)), "\n"))
+        end
+    end
+  end
+
+  doc """
+  Run the properties against the function. A refuted property goes back to
+  the model with its smallest failing input. Properties that no longer
+  compile mean the function's interface drifted from the one they were
+  written for, which the model must also fix.
+  """
+  fn properties(w : Written) : Verdict do
+    match w.props_path do
+      None -> Pass("none to run")
+      Some(p) ->
+        match Tools.run_properties(p, w.dir) do
+          Err(why) -> Halt(why)
+          Ok(Tools.Held(summary)) -> Pass(summary)
+          Ok(Tools.Refuted(report)) -> Revise(report)
+          Ok(Tools.Unbuildable(errs)) ->
+            Revise("The properties no longer compile against your function:\n" ++ String.join(List.map(errs, fn d -> Tools.render(d)), "\n"))
+        end
+    end
+  end
+
+  doc """
+  Run every after-write hook, stopping at the first that does not pass.
+  Returns each hook's name with its verdict.
+  """
+  fn run_after_write(w : Written) : List((String, Verdict)) do
+    go(after_write(), w, [])
+  end
+
+  pfn go(hooks : List(Hook), w : Written, acc : List((String, Verdict))) : List((String, Verdict)) do
+    match hooks do
+      Nil -> List.reverse(acc)
+      Cons(h, rest) ->
+        let v = run(h, w)
+        match v do
+          Pass(_) -> go(rest, w, Cons((name(h), v), acc))
+          _ -> List.reverse(Cons((name(h), v), acc))
+        end
+    end
+  end
+
+end

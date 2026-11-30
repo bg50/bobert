@@ -80,12 +80,13 @@ mod Oracle do
         Lm.system(primer),
         Lm.user("This March function does not exist yet. Write properties for it:\n\n" ++ Stub.request(s))
       ]
+      let _ = write(s.props_out, "")
       match converse("properties", messages, 1, props_rounds, fn code -> check_proposal(s, code)) do
         None -> None
         Some(props) ->
           say(bold("\nproposed properties:\n") ++ props)
           if yes || confirm("\nHold the function to these? [Y/n] ") do
-            match write(s.path, Stub.with_props(s, props)) do
+            match write_shown(s.path, Stub.with_props(s, props)) do
               Err(why) -> say(red("cannot add them to ${s.path}: " ++ why))
               Ok(_) -> say(dim("added to ${s.path}"))
             end
@@ -105,11 +106,10 @@ mod Oracle do
       Rejected("That contains no `test \"...\" do ... end` block.")
     else
       let props_text = Stub.props_module(s, props)
-      match (write(s.out, Stub.placeholder(s)), write(s.props_out, props_text)) do
+      match (write(s.out, Stub.placeholder(s)), write_shown(s.props_out, props_text)) do
         (Err(why), _) -> say_abort("cannot write ${s.out}: " ++ why)
         (_, Err(why)) -> say_abort("cannot write ${s.props_out}: " ++ why)
         _ ->
-          show_file(s.props_out, props_text)
           match set_lib_path(s.dir) do
             Err(why) -> say_abort(why)
             Ok(_) ->
@@ -148,6 +148,7 @@ mod Oracle do
       props_path: if props == "" do None else Some(s.props_out) end,
       dir: s.dir
     }
+    let _ = write(s.out, Stub.placeholder(s))
     match props do
       "" -> ()
       _ ->
@@ -163,11 +164,9 @@ mod Oracle do
   end
 
   fn judge_function(s : Stub.Stub, w : Hooks.Written, code : String) : Step do
-    let text = Stub.assemble(s, code)
-    match write(s.out, text) do
+    match write_shown(s.out, Stub.assemble(s, code)) do
       Err(why) -> say_abort("cannot write ${s.out}: " ++ why)
       Ok(_) ->
-        show_file(s.out, text)
         let verdicts = Hooks.run_after_write(w)
         show_verdicts(verdicts)
         match List.reverse(verdicts) do
@@ -179,15 +178,57 @@ mod Oracle do
     end
   end
 
-  -- Everything the Oracle writes is shown in full, as it is on disk.
-  fn show_file(path : String, text : String) : Unit do
-    say(bold("\n── wrote ${path} " ++ String.repeat("─", 30)))
-    let lines = String.split(String.trim_end(text), "\n")
-    let numbered = List.map(List.zip(List.range(1, List.length(lines) + 1), lines), fn pair -> do
-      let (n, l) = pair
-      dim(String.pad_left(String.from_int(n), 4, " ") ++ " │ ") ++ l
-    end)
-    say(String.join(numbered, "\n"))
+  -- ── What changed ─────────────────────────────────────────────────────
+
+  doc """
+  Write a file and show what changed in it, as a highlighted diff against
+  what was there before: the placeholder in round one, the previous attempt
+  after that. A new file shows every line as added.
+  """
+  fn write_shown(path : String, text : String) : Result(Unit, String) do
+    let old = match read(path) do
+      Ok(t) -> t
+      Err(_) -> ""
+    end
+    match write(path, text) do
+      Err(why) -> Err(why)
+      Ok(_) ->
+        show_change(path, old, text)
+        Ok(())
+    end
+  end
+
+  fn show_change(path : String, old : String, new : String) : Unit do
+    let edits = Diff.lines(old, new)
+    let (plus, minus) = Diff.counts(edits)
+    let what = if old == "" do "new file" else "+${plus} −${minus}" end
+    say(bold("\n── ${path} ") ++ dim("(${what}) " ++ String.repeat("─", 24)))
+    if plus == 0 && minus == 0 do
+      say(dim("     no changes"))
+    else
+      List.each(Diff.hunks(edits, 3), fn piece -> say(piece_lines(piece)))
+    end
+  end
+
+  fn piece_lines(piece : Diff.Piece) : String do
+    match piece do
+      Diff.Folded(n) -> dim("     ⋯ ${n} unchanged line" ++ (if n == 1 do "" else "s" end))
+      Diff.Lines(edits) -> String.join(List.map(edits, fn e -> edit_line(e)), "\n")
+    end
+  end
+
+  -- Added lines sit on green and removed lines on red, both still
+  -- highlighted; the highlighter never resets the background.
+  fn edit_line(e : Diff.Edit) : String do
+    match e do
+      Diff.Same(n, l) -> dim(gutter(n) ++ "   │ ") ++ Highlight.line(l)
+      Diff.Added(n, l) -> "\x1b[48;5;22m" ++ gutter(n) ++ " \x1b[32m+\x1b[39m │ " ++ Highlight.line(l) ++ "\x1b[K\x1b[0m"
+      Diff.Removed(l) -> "\x1b[48;5;52m" ++ "    " ++ " \x1b[31m-\x1b[39m │ " ++ Highlight.line(l) ++ "\x1b[K\x1b[0m"
+    end
+  end
+
+  fn gutter(n : Int) : String do
+    String.pad_left(String.from_int(n), 4, " ")
   end
 
   -- What the model is asked, apart from the primer (whose path is shown).

@@ -1,0 +1,97 @@
+-- Properties of the diff view and the highlighter.
+--
+-- Run: test/view_props.sh
+mod ViewProps do
+  needs IO.Clock
+  needs IO.Process
+
+  -- Files made of a few short, often repeated lines, so that diffs have
+  -- matches, moves and duplicates to get wrong.
+  fn file_gen() : Gen.Generator(String) do
+    Gen.map(Gen.list(Gen.element(["a", "b", "c", "  end", ""])), fn ls -> String.join(ls, "\n"))
+  end
+
+  fn lines_of(s : String) : List(String) do
+    if s == "" do [] else String.split(String.trim_end(s), "\n") end
+  end
+
+  fn new_side(edits : List(Diff.Edit)) : List(String) do
+    List.filter_map(edits, fn e -> match e do
+      Diff.Same(_, l) -> Some(l)
+      Diff.Added(_, l) -> Some(l)
+      Diff.Removed(_) -> None
+    end)
+  end
+
+  fn old_side(edits : List(Diff.Edit)) : List(String) do
+    List.filter_map(edits, fn e -> match e do
+      Diff.Same(_, l) -> Some(l)
+      Diff.Added(_, _) -> None
+      Diff.Removed(l) -> Some(l)
+    end)
+  end
+
+  fn new_numbers(edits : List(Diff.Edit)) : List(Int) do
+    List.filter_map(edits, fn e -> match e do
+      Diff.Same(n, _) -> Some(n)
+      Diff.Added(n, _) -> Some(n)
+      Diff.Removed(_) -> None
+    end)
+  end
+
+  -- Remove every ESC [ ... m colour sequence.
+  fn strip(s : String) : String do
+    strip_go(s, 0, String.byte_size(s), [])
+  end
+
+  fn strip_go(s : String, i : Int, n : Int, acc : List(String)) : String do
+    match do
+      i >= n -> String.join(List.reverse(acc), "")
+      string_byte_at(s, i) == 27 -> strip_go(s, after_m(s, i, n), n, acc)
+      _ -> strip_go(s, i + 1, n, Cons(String.slice(s, i, 1), acc))
+    end
+  end
+
+  fn after_m(s : String, i : Int, n : Int) : Int do
+    if i >= n || string_byte_at(s, i) == 109 do i + 1 else after_m(s, i + 1, n) end
+  end
+
+  test "the edits rebuild the new file" do
+    Check.all(Gen.tuple2(file_gen(), file_gen()), fn pair -> do
+      let (old, new) = pair
+      new_side(Diff.lines(old, new)) == lines_of(new)
+    end)
+  end
+
+  test "the edits rebuild the old file" do
+    Check.all(Gen.tuple2(file_gen(), file_gen()), fn pair -> do
+      let (old, new) = pair
+      old_side(Diff.lines(old, new)) == lines_of(old)
+    end)
+  end
+
+  test "new-file line numbers count up from 1" do
+    Check.all(Gen.tuple2(file_gen(), file_gen()), fn pair -> do
+      let (old, new) = pair
+      new_numbers(Diff.lines(old, new)) == List.range(1, List.length(lines_of(new)) + 1)
+    end)
+  end
+
+  test "a file diffed against itself has no changes" do
+    Check.all(file_gen(), fn f -> Diff.counts(Diff.lines(f, f)) == (0, 0))
+  end
+
+  test "highlighting changes only colours, never text" do
+    Check.all(Gen.string(), fn s -> strip(Highlight.line(s)) == s)
+  end
+
+  test "highlighting real March changes only colours" do
+    Check.all(Gen.element([
+      "  fn run_lengths(xs : List(Int)) : List((Int, Int)) do",
+      "    -- a comment with \"quotes\" and fn in it",
+      "    let s = \"esc \\\" and \${x} inside\" ++ String.from_int(42)",
+      "      Cons((y, n), rest) when x == y -> go(t, Cons((y, n + 1), rest))",
+      "  cap verified"
+    ]), fn s -> strip(Highlight.line(s)) == s)
+  end
+end

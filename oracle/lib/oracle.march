@@ -54,7 +54,7 @@ mod Oracle do
         match Stub.parse(path, text) do
           Err(why) -> say(red(why))
           Ok(s) ->
-            let ep = Lm.local()
+            let ep = endpoint()
             say(dim("oracle · ${ep.model} · ${s.out}"))
             say("")
             say(Stub.request(s))
@@ -271,7 +271,7 @@ mod Oracle do
       if round == 1 do show_request(messages) else () end
       say(dim("\n── ${title} · round ${round} " ++ String.repeat("─", 36)))
       let t0 = System.monotonic_time()
-      match Lm.ask(Lm.local(), messages, fn p -> draw(p)) do
+      match Lm.ask(endpoint(), messages, fn p -> draw(p)) do
         Err(why) ->
           say(red("\n" ++ why))
           None
@@ -347,6 +347,31 @@ mod Oracle do
   fn yellow(s : String) : String do "\x1b[33m" ++ s ++ "\x1b[0m" end
 
   -- ── Files and environment ────────────────────────────────────────────
+
+  doc """
+  Which model to ask: LM Studio on this machine unless ORACLE_LM_PORT (and
+  optionally ORACLE_LM_HOST and ORACLE_MODEL) say otherwise. The tests use
+  this to point the Oracle at a scripted stand-in.
+  """
+  fn endpoint() : Lm.Endpoint do
+    let d = Lm.local()
+    let port = match env_or("ORACLE_LM_PORT", "") do
+      "" -> d.port
+      p ->
+        match String.to_int(p) do
+          Ok(n) -> n
+          Err(_) -> d.port
+        end
+    end
+    { host: env_or("ORACLE_LM_HOST", d.host), port: port, model: env_or("ORACLE_MODEL", d.model) }
+  end
+
+  fn env_or(name : String, default : String) : String do
+    match Process.env(name) do
+      Ok(Some(v)) -> v
+      _ -> default
+    end
+  end
 
   doc "A file shipped with the Oracle, in $ORACLE_HOME (set by the launcher)."
   fn home_file(name : String) : String do

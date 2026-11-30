@@ -53,7 +53,7 @@ Do not cap its output tokens: it reasons for thousands of tokens first.
 | `oracle/oracle` | Launcher: `oracle/oracle [--yes] path/to/name.stub` |
 | `oracle/primer.md`, `oracle/properties.md` | What the model is told about March |
 | `oracle/test/` | `pure_test.march` (no model), `hooks_test.march` (runs the compiler) |
-| `boot/`, `host/`, `lib/`, `build.sh` | Early wasm kernel probe; status undecided |
+| `experiments/wasm-kernel/` | Early wasm kernel probe, kept as a record; does not build (see its README) |
 
 Run the tests:
 
@@ -77,7 +77,7 @@ MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
 - wasm targets need a clang with a wasm backend: wasi-sdk 34 is unpacked at
   `~/.local/share/wasi-sdk-34.0-arm64-macos` (set `WASI_SDK_PATH`). March
   0.8.0's freestanding wasm runtime is missing symbols and has no-op stubs
-  for several `String` functions; see `boot/boot.c`.
+  for several `String` functions; see `experiments/wasm-kernel/`.
 
 ## March: Language Gotchas (all hit in practice)
 
@@ -98,6 +98,9 @@ MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
   capability analysis (`cap_bound`). Pass functions as parameters or
   dispatch on a named variant; do not keep closures in lists or records
   and call them.
+- **One broken file breaks its neighbours.** Module lookup through
+  `MARCH_LIB_PATH` loads the other files in that directory, so a file that
+  fails to check makes every entry beside it report its errors.
 - **Do not reuse Prelude names** (`show`, `print`, ...) for your own
   functions (`prelude_collision`).
 - **Constructor names collide across the stdlib.** `Head`, `Accept`,

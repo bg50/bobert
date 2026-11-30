@@ -50,7 +50,8 @@ Do not cap its output tokens: it reasons for thousands of tokens first.
 | Path | What |
 |------|------|
 | `oracle/` | The Oracle harness, native March (see `oracle/lib/*.march` headers) |
-| `oracle/oracle` | Launcher: `oracle/oracle [--yes] path/to/name.stub` |
+| `oracle/oracle` | Launcher: no arguments opens the shell; `oracle/oracle [--yes] name.stub` runs one stub |
+| `~/.bobert/sessions/<time>/` | Each shell session: its stubs, the modules written, `session.log` |
 | `oracle/primer.md`, `oracle/properties.md` | What the model is told about March |
 | `oracle/test/` | `pure_test.march` (no model), `hooks_test.march` (runs the compiler) |
 | `experiments/wasm-kernel/` | Early wasm kernel probe, kept as a record; does not build (see its README) |
@@ -63,6 +64,10 @@ MARCH_LIB_PATH=lib march test/pure_test.march
 MARCH_LIB_PATH=lib march test/hooks_test.march --args path/to/some.stub
 test/view_props.sh    # properties of the diff and the highlighter
 test/e2e.sh           # the whole loop against a scripted model, ~1 min, no GPU
+test/shell_smoke.sh   # the shell in a pseudo-terminal, ~2 min, no GPU
+MARCH_LIB_PATH=lib march test/vi_test.march      # the prompt's editor
+MARCH_LIB_PATH=lib march test/view_test.march    # folding and unread tracking
+MARCH_LIB_PATH=lib march test/repair_test.march  # the repair rules
 ```
 
 ## March: Toolchain
@@ -109,6 +114,10 @@ test/e2e.sh           # the whole loop against a scripted model, ~1 min, no GPU
   fails to check makes every entry beside it report its errors.
 - **Do not reuse Prelude names** (`show`, `print`, ...) for your own
   functions (`prelude_collision`).
+- **Type names share one global namespace** with the whole stdlib:
+  `Style`, `Mode`, `Key`, `Outcome`, `Step`, `Verdict` are taken. Prefix
+  yours (`LineStyle`, `ViKey`). `init` and `with` are keywords.
+- **No field access on a call's result** (`f(x).field`): bind it first.
 - **Constructor names collide across the stdlib.** `Head`, `Accept`,
   `Stopped` already exist; pick distinct names to avoid
   `ambiguous_constructor`.

@@ -28,17 +28,18 @@ mod Ui do
     rows : Int,
     log : String,
     bottom : List(String),
-    hint : String
+    hint : String,
+    focus_view : Bool
   }
 
   doc "Line mode: print as it goes."
   fn lines(log : String) : Ui do
-    { mode: LineMode, view: View.new(40), rows: 0, log: log, bottom: [], hint: "" }
+    { mode: LineMode, view: View.new(40), rows: 0, log: log, bottom: [], hint: "", focus_view: false }
   end
 
   doc "Screen mode on a terminal with `rows` rows."
   fn screen(rows : Int, log : String) : Ui do
-    { mode: ScreenMode, view: View.new(rows - 1), rows: rows, log: log, bottom: [], hint: "" }
+    { mode: ScreenMode, view: View.new(rows - 1), rows: rows, log: log, bottom: [], hint: "", focus_view: true }
   end
 
   fn is_screen(u : Ui) : Bool do
@@ -186,10 +187,10 @@ mod Ui do
 
   -- ── Drawing the screen ───────────────────────────────────────────────
 
-  doc "Lines to keep below the view (the prompt), and the status hint."
-  fn set_bottom(u : Ui, bottom : List(String), hint : String) : Ui do
+  doc "Lines to keep below the view (the prompt), the status hint, and whether keys go to the view."
+  fn set_bottom(u : Ui, bottom : List(String), hint : String, focus_view : Bool) : Ui do
     let height = u.rows - 1 - List.length(bottom)
-    { u with bottom: bottom, hint: hint, view: View.fit({ u.view with height: if height < 3 do 3 else height end }) }
+    { u with bottom: bottom, hint: hint, focus_view: focus_view, view: View.fit({ u.view with height: if height < 3 do 3 else height end }) }
   end
 
   doc "Draw the whole screen: the view, a status line, then the prompt."
@@ -197,8 +198,7 @@ mod Ui do
     match u.mode do
       LineMode -> u
       ScreenMode ->
-        let focused = List.length(u.bottom) == 0 || u.hint == ""
-        let body = View.render(u.view, focused)
+        let body = View.render(u.view, u.focus_view)
         let rows = List.append(body, Cons(status(u), u.bottom))
         out("\x1b[?25l\x1b[H" ++ String.join(List.map(rows, fn r -> "\x1b[2K" ++ r), "\r\n") ++ "\x1b[J\x1b[?25h")
         u

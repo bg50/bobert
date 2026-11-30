@@ -24,7 +24,8 @@ mod Tools do
     labels : List(Span),
     notes : List(String),
     excerpt : String,
-    fix : String
+    fix : String,
+    fix_sure : Bool
   }
 
   doc """
@@ -142,7 +143,11 @@ mod Tools do
     let spans = List.map(d.labels, fn s -> "\n    at line ${s.line}, col ${s.col}: ${s.message}")
     let notes = List.map(d.notes, fn n -> "\n    note: ${n}")
     let excerpt = if d.excerpt == "" do "" else "\n" ++ d.excerpt end
-    let fix = if d.fix == "" do "" else "\n    suggested fix: " ++ d.fix end
+    let fix = match do
+      d.fix == "" -> ""
+      d.fix_sure -> "\n    suggested fix: " ++ d.fix
+      _ -> "\n    the compiler's guess at a fix (it says this may be wrong): " ++ d.fix
+    end
     "line ${d.line}, col ${d.col} [${d.code}]: ${d.message}" ++ excerpt ++ String.join(spans, "") ++ String.join(notes, "") ++ fix
   end
 
@@ -157,6 +162,10 @@ mod Tools do
           fix: match Json.get(j, "fix") do
             Some(f) -> fix_of(f)
             None -> ""
+          end,
+          fix_sure: match Json.get(j, "fix") do
+            Some(f) -> str(f, "applicability") == "machine-applicable"
+            None -> false
           end,
           severity: severity_of(str(j, "severity")),
           code: str(j, "code"),

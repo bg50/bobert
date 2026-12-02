@@ -1,0 +1,2 @@
+doc "Remove repeated numbers, keeping the first occurrence of each, in order."
+fn dedupe(xs : List(Int)) : List(Int) do
